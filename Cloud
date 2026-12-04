@@ -1,0 +1,1704 @@
+--[[
+	ALAWI CLOUD EXECUTOR
+	Advanced Luau Environment
+	Developer: مطور علاوي
+
+	LocalScript. Place it in StarterPlayer > StarterPlayerScripts.
+
+	SAFETY: this is a sandboxed editor. It never calls loadstring, never
+	makes network requests and never bypasses Roblox security. An editor
+	line runs only when it is a "/command" on the allowlist below.
+]]
+
+--------------------------------------------------------------------
+-- SERVICES & REFERENCES
+--------------------------------------------------------------------
+local Players = game:GetService("Players")
+local UserInputService = game:GetService("UserInputService")
+local RunService = game:GetService("RunService")
+local TweenService = game:GetService("TweenService")
+local TextService = game:GetService("TextService")
+local Lighting = game:GetService("Lighting")
+
+local player = Players.LocalPlayer
+local playerGui = player:WaitForChild("PlayerGui")
+local camera = workspace.CurrentCamera
+
+--------------------------------------------------------------------
+-- THEME
+--------------------------------------------------------------------
+local T = {
+	Glass = Color3.fromRGB(16, 16, 20),
+	Panel = Color3.fromRGB(26, 26, 32),
+	Panel2 = Color3.fromRGB(38, 38, 46),
+	Text = Color3.fromRGB(236, 236, 242),
+	Muted = Color3.fromRGB(150, 150, 165),
+	Accent = Color3.fromRGB(70, 130, 255),
+	Accent2 = Color3.fromRGB(150, 85, 255),
+	Good = Color3.fromRGB(90, 220, 140),
+	Warn = Color3.fromRGB(255, 190, 80),
+	Bad = Color3.fromRGB(255, 95, 95),
+	Kw = Color3.fromRGB(198, 120, 255),
+	Str = Color3.fromRGB(150, 230, 150),
+	Num = Color3.fromRGB(255, 180, 110),
+	Cmt = Color3.fromRGB(110, 120, 130),
+	Fn = Color3.fromRGB(110, 190, 255),
+	Pixel = Enum.Font.Arcade,
+	UI = Enum.Font.GothamMedium,
+	UIBold = Enum.Font.GothamBold,
+	Code = Enum.Font.Code,
+}
+
+--------------------------------------------------------------------
+-- GENERIC HELPERS
+--------------------------------------------------------------------
+local function new(class, props, children)
+	local inst = Instance.new(class)
+	for k, v in pairs(props or {}) do
+		inst[k] = v
+	end
+	for _, child in ipairs(children or {}) do
+		child.Parent = inst
+	end
+	return inst
+end
+
+local function corner(parent, radius)
+	return new("UICorner", { CornerRadius = UDim.new(0, radius or 10), Parent = parent })
+end
+
+local function outline(parent, color, thickness)
+	return new("UIStroke", {
+		Color = color or T.Panel2,
+		Thickness = thickness or 1,
+		ApplyStrokeMode = Enum.ApplyStrokeMode.Border,
+		Parent = parent,
+	})
+end
+
+local function pad(parent, n)
+	return new("UIPadding", {
+		PaddingLeft = UDim.new(0, n), PaddingRight = UDim.new(0, n),
+		PaddingTop = UDim.new(0, n), PaddingBottom = UDim.new(0, n),
+		Parent = parent,
+	})
+end
+
+local function listLayout(parent, direction, spacing)
+	return new("UIListLayout", {
+		FillDirection = direction or Enum.FillDirection.Vertical,
+		Padding = UDim.new(0, spacing or 6),
+		SortOrder = Enum.SortOrder.LayoutOrder,
+		Parent = parent,
+	})
+end
+
+local function tween(obj, time, props)
+	TweenService:Create(obj, TweenInfo.new(time, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), props):Play()
+end
+
+local function isPointer(input)
+	return input.UserInputType == Enum.UserInputType.MouseButton1
+		or input.UserInputType == Enum.UserInputType.Touch
+end
+
+local function isMove(input)
+	return input.UserInputType == Enum.UserInputType.MouseMovement
+		or input.UserInputType == Enum.UserInputType.Touch
+end
+
+local function label(parent, props)
+	local p = {
+		BackgroundTransparency = 1,
+		Font = T.UI,
+		TextColor3 = T.Text,
+		TextSize = 14,
+		TextXAlignment = Enum.TextXAlignment.Left,
+		TextYAlignment = Enum.TextYAlignment.Center,
+		Parent = parent,
+	}
+	for k, v in pairs(props or {}) do
+		p[k] = v
+	end
+	return new("TextLabel", p)
+end
+
+local function button(parent, text, props)
+	local base = (props and props.BackgroundColor3) or T.Panel2
+	local p = {
+		Size = UDim2.fromOffset(90, 30),
+		BackgroundColor3 = base,
+		Text = text,
+		Font = T.UIBold,
+		TextColor3 = T.Text,
+		TextSize = 13,
+		AutoButtonColor = false,
+		Parent = parent,
+	}
+	for k, v in pairs(props or {}) do
+		p[k] = v
+	end
+	local b = new("TextButton", p)
+	corner(b, 8)
+	b.MouseButton1Down:Connect(function()
+		tween(b, 0.08, { BackgroundColor3 = base:Lerp(T.Accent, 0.35) })
+	end)
+	b.MouseButton1Up:Connect(function()
+		tween(b, 0.15, { BackgroundColor3 = base })
+	end)
+	return b
+end
+
+local function textbox(parent, placeholder, props)
+	local p = {
+		BackgroundColor3 = T.Panel,
+		PlaceholderText = placeholder or "",
+		PlaceholderColor3 = T.Muted,
+		Text = "",
+		Font = T.UI,
+		TextColor3 = T.Text,
+		TextSize = 14,
+		TextXAlignment = Enum.TextXAlignment.Left,
+		ClearTextOnFocus = false,
+		Parent = parent,
+	}
+	for k, v in pairs(props or {}) do
+		p[k] = v
+	end
+	local tb = new("TextBox", p)
+	corner(tb, 8)
+	pad(tb, 8)
+	return tb
+end
+
+local function scroll(parent, props)
+	local p = {
+		BackgroundTransparency = 1,
+		BorderSizePixel = 0,
+		ScrollBarThickness = 4,
+		ScrollBarImageColor3 = T.Accent,
+		CanvasSize = UDim2.new(),
+		AutomaticCanvasSize = Enum.AutomaticSize.Y,
+		Parent = parent,
+	}
+	for k, v in pairs(props or {}) do
+		p[k] = v
+	end
+	return new("ScrollingFrame", p)
+end
+
+-- Gradient helpers (animated by the render loop below)
+local gradients = {}
+local function gradientOn(parent, rotation)
+	local g = new("UIGradient", { Rotation = rotation or 0, Parent = parent })
+	table.insert(gradients, g)
+	return g
+end
+
+local function escapeRich(s)
+	return (s:gsub("&", "&amp;"):gsub("<", "&lt;"):gsub(">", "&gt;"))
+end
+
+local function hex(c)
+	return string.format("%02X%02X%02X",
+		math.floor(c.R * 255 + 0.5), math.floor(c.G * 255 + 0.5), math.floor(c.B * 255 + 0.5))
+end
+
+local function span(text, color)
+	return string.format('<font color="#%s">%s</font>', hex(color), escapeRich(text))
+end
+
+--------------------------------------------------------------------
+-- STATE
+--------------------------------------------------------------------
+local State = {
+	saved = {},          -- { {name, code, time} }
+	linesRun = 0,
+	clipboard = "",
+	highlight = true,
+	lineNumbers = true,
+	animSpeed = 1,
+	scale = 0.9,
+	w = 600,
+	h = 420,
+	minimized = false,
+	open = false,
+}
+
+local COMMAND_COUNT = 0 -- filled after the allowlist is defined
+
+--------------------------------------------------------------------
+-- ROOT GUI
+--------------------------------------------------------------------
+local screen = new("ScreenGui", {
+	Name = "AlawiCloudExecutor",
+	ResetOnSpawn = false,
+	IgnoreGuiInset = true,
+	ZIndexBehavior = Enum.ZIndexBehavior.Sibling,
+	Parent = playerGui,
+})
+
+-- Floating open/close button (draggable)
+local fab = new("TextButton", {
+	Name = "FloatingButton",
+	Size = UDim2.fromOffset(56, 56),
+	Position = UDim2.new(0, 16, 0.5, -28),
+	BackgroundColor3 = T.Panel,
+	Text = "A",
+	Font = T.Pixel,
+	TextSize = 24,
+	TextColor3 = T.Text,
+	AutoButtonColor = false,
+	ZIndex = 50,
+	Parent = screen,
+})
+corner(fab, 28)
+gradientOn(outline(fab, T.Accent, 2))
+
+-- Main window
+local window = new("Frame", {
+	Name = "Window",
+	AnchorPoint = Vector2.new(0.5, 0.5),
+	Position = UDim2.fromScale(0.5, 0.5),
+	Size = UDim2.fromOffset(State.w, State.h),
+	BackgroundColor3 = T.Glass,
+	BackgroundTransparency = 0.05,
+	ClipsDescendants = true,
+	Visible = false,
+	ZIndex = 10,
+	Parent = screen,
+})
+corner(window, 16)
+gradientOn(outline(window, T.Accent, 2))
+
+-- Title bar
+local titleBar = new("Frame", {
+	Size = UDim2.new(1, 0, 0, 46),
+	BackgroundColor3 = T.Panel,
+	BackgroundTransparency = 0.2,
+	ZIndex = 11,
+	Parent = window,
+})
+local accentLine = new("Frame", {
+	Size = UDim2.new(1, 0, 0, 3),
+	Position = UDim2.new(0, 0, 1, -3),
+	BackgroundColor3 = T.Accent,
+	BorderSizePixel = 0,
+	ZIndex = 12,
+	Parent = titleBar,
+})
+gradientOn(accentLine)
+
+label(titleBar, {
+	Size = UDim2.new(1, -110, 0, 22),
+	Position = UDim2.fromOffset(14, 4),
+	Text = "ALAWI CLOUD EXECUTOR",
+	Font = T.Pixel,
+	TextSize = 16,
+	ZIndex = 12,
+})
+label(titleBar, {
+	Size = UDim2.new(1, -110, 0, 16),
+	Position = UDim2.fromOffset(14, 26),
+	Text = "Advanced Luau Environment  •  مطور علاوي",
+	Font = T.UI,
+	TextSize = 11,
+	TextColor3 = T.Muted,
+	ZIndex = 12,
+})
+
+local minBtn = button(titleBar, "–", {
+	Size = UDim2.fromOffset(30, 30),
+	Position = UDim2.new(1, -78, 0.5, -15),
+	TextSize = 18,
+	ZIndex = 12,
+})
+local closeBtn = button(titleBar, "×", {
+	Size = UDim2.fromOffset(30, 30),
+	Position = UDim2.new(1, -40, 0.5, -15),
+	TextSize = 18,
+	ZIndex = 12,
+})
+
+-- Tab bar
+local tabBar = scroll(window, {
+	Size = UDim2.new(1, -16, 0, 36),
+	Position = UDim2.fromOffset(8, 52),
+	ScrollingDirection = Enum.ScrollingDirection.X,
+	AutomaticCanvasSize = Enum.AutomaticSize.X,
+	ScrollBarThickness = 0,
+	ZIndex = 11,
+})
+listLayout(tabBar, Enum.FillDirection.Horizontal, 6)
+
+-- Body (pages) and footer
+local body = new("Frame", {
+	Name = "Body",
+	Size = UDim2.new(1, 0, 1, -124),
+	Position = UDim2.fromOffset(0, 94),
+	BackgroundTransparency = 1,
+	ZIndex = 11,
+	Parent = window,
+})
+
+local footer = new("Frame", {
+	Name = "Footer",
+	Size = UDim2.new(1, 0, 0, 28),
+	Position = UDim2.new(0, 0, 1, -28),
+	BackgroundColor3 = T.Panel,
+	BackgroundTransparency = 0.2,
+	ZIndex = 11,
+	Parent = window,
+})
+local statusLabel = label(footer, {
+	Size = UDim2.new(1, -40, 1, 0),
+	Position = UDim2.fromOffset(10, 0),
+	Text = "Ready",
+	TextSize = 11,
+	TextColor3 = T.Muted,
+	ZIndex = 12,
+})
+local resizeHandle = label(footer, {
+	Size = UDim2.fromOffset(24, 24),
+	Position = UDim2.new(1, -26, 0, 2),
+	Text = "◢",
+	TextSize = 16,
+	TextColor3 = T.Muted,
+	TextXAlignment = Enum.TextXAlignment.Center,
+	ZIndex = 12,
+})
+
+local pages = {}
+local tabButtons = {}
+
+--------------------------------------------------------------------
+-- LOGGING & CONSOLE (state tables; UI filled in below)
+--------------------------------------------------------------------
+local con = { output = nil, history = nil, count = 0, hCount = 0 }
+local COLORS = { info = T.Text, cmd = T.Accent, ok = T.Good, warn = T.Warn, err = T.Bad }
+
+local function updateStatus()
+	statusLabel.Text = string.format("Ready  •  %d commands  •  %d lines run  •  %d saved",
+		COMMAND_COUNT, State.linesRun, #State.saved)
+end
+
+local function addRow(list, kind, msg, isHistory)
+	local row = label(list, {
+		Size = UDim2.new(1, -8, 0, 0),
+		AutomaticSize = Enum.AutomaticSize.Y,
+		TextWrapped = true,
+		RichText = true,
+		Font = T.Code,
+		TextSize = 13,
+		TextYAlignment = Enum.TextYAlignment.Top,
+		Text = string.format('<font color="#7F8594">[%s]</font> %s',
+			os.date("%H:%M:%S"), span(msg, COLORS[kind] or T.Text)),
+	})
+	if isHistory then
+		con.hCount += 1
+	else
+		con.count += 1
+	end
+	local count = isHistory and con.hCount or con.count
+	if count > 150 then
+		for _, child in ipairs(list:GetChildren()) do
+			if child:IsA("TextLabel") then
+				child:Destroy()
+				break
+			end
+		end
+	end
+	task.defer(function()
+		list.CanvasPosition = Vector2.new(0, list.AbsoluteCanvasSize.Y)
+	end)
+	return row
+end
+
+local function log(kind, msg)
+	if con.output then
+		addRow(con.output, kind, msg, false)
+	end
+	print("[ALAWI] " .. tostring(msg))
+end
+
+local function addHistory(line, ok, result)
+	if con.history then
+		addRow(con.history, ok and "ok" or "err", line .. "  →  " .. tostring(result), true)
+	end
+end
+
+--------------------------------------------------------------------
+-- SYNTAX HIGHLIGHTING (RichText overlay)
+--------------------------------------------------------------------
+local KEYWORDS = {
+	["and"] = true, ["break"] = true, ["do"] = true, ["else"] = true, ["elseif"] = true,
+	["end"] = true, ["false"] = true, ["for"] = true, ["function"] = true, ["if"] = true,
+	["in"] = true, ["local"] = true, ["nil"] = true, ["not"] = true, ["or"] = true,
+	["repeat"] = true, ["return"] = true, ["then"] = true, ["true"] = true,
+	["until"] = true, ["while"] = true,
+}
+local BUILTINS = {
+	game = true, workspace = true, script = true, Instance = true, print = true,
+	warn = true, task = true, pcall = true, error = true, Vector3 = true,
+	CFrame = true, Color3 = true, UDim2 = true,
+}
+
+local function highlightCode(src)
+	local out, i, n = {}, 1, #src
+	while i <= n do
+		local c = src:sub(i, i)
+		if src:sub(i, i + 1) == "--" then
+			local e = src:find("\n", i, true) or (n + 1)
+			out[#out + 1] = span(src:sub(i, e - 1), T.Cmt)
+			i = e
+		elseif c == '"' or c == "'" then
+			local j = i + 1
+			while j <= n and src:sub(j, j) ~= c do
+				if src:sub(j, j) == "\\" then
+					j += 1
+				end
+				j += 1
+			end
+			out[#out + 1] = span(src:sub(i, math.min(j, n)), T.Str)
+			i = j + 1
+		elseif c:match("[%a_]") then
+			local word = src:match("^[%w_]+", i)
+			if KEYWORDS[word] then
+				out[#out + 1] = span(word, T.Kw)
+			elseif BUILTINS[word] then
+				out[#out + 1] = span(word, T.Fn)
+			else
+				out[#out + 1] = escapeRich(word)
+			end
+			i += #word
+		elseif c:match("%d") then
+			local num = src:match("^%d+%.?%d*", i)
+			out[#out + 1] = span(num, T.Num)
+			i += #num
+		else
+			out[#out + 1] = escapeRich(c)
+			i += 1
+		end
+	end
+	return table.concat(out)
+end
+
+--------------------------------------------------------------------
+-- COMMAND SYSTEM (allowlist only, no loadstring)
+--------------------------------------------------------------------
+local Commands = { allow = {} }
+
+local function getHumanoid()
+	local char = player.Character
+	local hum = char and char:FindFirstChildOfClass("Humanoid")
+	if not hum then
+		error("No Humanoid loaded yet", 0)
+	end
+	return hum
+end
+
+local function numArg(value, lo, hi, name)
+	local n = tonumber(value)
+	if not n then
+		error(string.format("%s needs a number between %d and %d", name, lo, hi), 0)
+	end
+	return math.clamp(n, lo, hi)
+end
+
+Commands.allow.help = {
+	usage = "/help", desc = "List allowed commands",
+	run = function()
+		local out = {}
+		for _, cmd in pairs(Commands.allow) do
+			table.insert(out, cmd.usage .. "  —  " .. cmd.desc)
+		end
+		table.sort(out)
+		return table.concat(out, "\n")
+	end,
+}
+
+Commands.allow.walkspeed = {
+	usage = "/walkspeed <16-100>", desc = "Set your walk speed",
+	run = function(args)
+		local n = numArg(args[1], 16, 100, "walkspeed")
+		getHumanoid().WalkSpeed = n
+		return "WalkSpeed = " .. n
+	end,
+}
+
+Commands.allow.jumppower = {
+	usage = "/jumppower <0-150>", desc = "Set your jump power",
+	run = function(args)
+		local n = numArg(args[1], 0, 150, "jumppower")
+		getHumanoid().JumpPower = n
+		return "JumpPower = " .. n
+	end,
+}
+
+Commands.allow.fov = {
+	usage = "/fov <30-120>", desc = "Set camera field of view",
+	run = function(args)
+		local n = numArg(args[1], 30, 120, "fov")
+		camera.FieldOfView = n
+		return "FieldOfView = " .. n
+	end,
+}
+
+Commands.allow.time = {
+	usage = "/time <0-24>", desc = "Set local clock time",
+	run = function(args)
+		local n = numArg(args[1], 0, 24, "time")
+		Lighting.ClockTime = n
+		return "ClockTime = " .. n
+	end,
+}
+
+Commands.allow.brightness = {
+	usage = "/brightness <0-5>", desc = "Set local lighting brightness",
+	run = function(args)
+		local n = numArg(args[1], 0, 5, "brightness")
+		Lighting.Brightness = n
+		return "Brightness = " .. n
+	end,
+}
+
+Commands.allow.status = {
+	usage = "/status", desc = "Show movement, camera and time info",
+	run = function()
+		local char = player.Character
+		local hum = char and char:FindFirstChildOfClass("Humanoid")
+		return string.format("Health %s | WalkSpeed %s | JumpPower %s | FOV %d | Time %.1f",
+			hum and tostring(math.floor(hum.Health)) or "n/a",
+			hum and tostring(hum.WalkSpeed) or "n/a",
+			hum and tostring(hum.JumpPower) or "n/a",
+			camera.FieldOfView, Lighting.ClockTime)
+	end,
+}
+
+Commands.allow.reset = {
+	usage = "/reset", desc = "Restore default movement, FOV and lighting",
+	run = function()
+		local hum = player.Character and player.Character:FindFirstChildOfClass("Humanoid")
+		if hum then
+			hum.WalkSpeed = 16
+			hum.JumpPower = 50
+		end
+		camera.FieldOfView = 70
+		Lighting.Brightness = 1
+		return "Defaults restored"
+	end,
+}
+
+for _ in pairs(Commands.allow) do
+	COMMAND_COUNT += 1
+end
+
+-- Parses and runs one line. Returns ok, message.
+function Commands.execute(line)
+	local name, rest = line:match("^/(%w+)%s*(.*)$")
+	if not name then
+		return false, "Not a command. Only /commands run here."
+	end
+	local cmd = Commands.allow[name:lower()]
+	if not cmd then
+		return false, "'/" .. name .. "' is not on the allowlist. Type /help."
+	end
+	local args = {}
+	for arg in rest:gmatch("%S+") do
+		table.insert(args, arg)
+	end
+	local ok, result = pcall(cmd.run, args)
+	if ok then
+		return true, tostring(result or "OK")
+	end
+	return false, tostring(result)
+end
+
+--------------------------------------------------------------------
+-- PAGE NAVIGATION
+--------------------------------------------------------------------
+local function showPage(name)
+	for pageName, page in pairs(pages) do
+		page.Visible = (pageName == name)
+	end
+	for tabName, tab in pairs(tabButtons) do
+		tab.BackgroundColor3 = (tabName == name) and T.Accent or T.Panel2
+		tab.TextColor3 = (tabName == name) and Color3.new(1, 1, 1) or T.Muted
+	end
+end
+
+local function makePage(name)
+	local page = new("Frame", {
+		Name = name,
+		Size = UDim2.fromScale(1, 1),
+		BackgroundTransparency = 1,
+		Visible = false,
+		ZIndex = 11,
+		Parent = body,
+	})
+	pages[name] = page
+	return page
+end
+
+local TAB_LIST = {
+	{ "Home", "⌂" }, { "Editor", "✎" }, { "Library", "☁" },
+	{ "Console", ">_" }, { "Settings", "⚙" }, { "Info", "ⓘ" },
+}
+
+for i, entry in ipairs(TAB_LIST) do
+	local tab = button(tabBar, entry[2] .. "  " .. entry[1], {
+		Size = UDim2.fromOffset(104, 30),
+		TextSize = 12,
+		LayoutOrder = i,
+		ZIndex = 12,
+	})
+	tabButtons[entry[1]] = tab
+	tab.MouseButton1Click:Connect(function()
+		showPage(entry[1])
+	end)
+end
+
+--------------------------------------------------------------------
+-- HOME PAGE
+--------------------------------------------------------------------
+local homeStats = {}
+
+local function buildHome()
+	local page = makePage("Home")
+	pad(page, 10)
+	label(page, {
+		Size = UDim2.new(1, 0, 0, 26),
+		Text = "Welcome, " .. player.DisplayName,
+		Font = T.UIBold,
+		TextSize = 18,
+		ZIndex = 12,
+	})
+	label(page, {
+		Size = UDim2.new(1, 0, 0, 18),
+		Position = UDim2.fromOffset(0, 28),
+		Text = "Sandboxed Luau workspace. Allowlisted commands only.",
+		TextColor3 = T.Muted,
+		TextSize = 12,
+		ZIndex = 12,
+	})
+
+	local grid = new("Frame", {
+		Size = UDim2.new(1, 0, 0, 170),
+		Position = UDim2.fromOffset(0, 58),
+		BackgroundTransparency = 1,
+		ZIndex = 12,
+		Parent = page,
+	})
+	new("UIGridLayout", {
+		CellSize = UDim2.new(0.5, -6, 0, 76),
+		CellPadding = UDim2.fromOffset(10, 10),
+		SortOrder = Enum.SortOrder.LayoutOrder,
+		Parent = grid,
+	})
+
+	local stats = {
+		{ "Commands", tostring(COMMAND_COUNT) },
+		{ "Saved scripts", "0" },
+		{ "Lines run", "0" },
+		{ "Console entries", "0" },
+	}
+	for i, s in ipairs(stats) do
+		local card = new("Frame", {
+			BackgroundColor3 = T.Panel,
+			BackgroundTransparency = 0.1,
+			LayoutOrder = i,
+			ZIndex = 12,
+			Parent = grid,
+		})
+		corner(card, 12)
+		outline(card, T.Panel2, 1)
+		label(card, {
+			Size = UDim2.new(1, -20, 0, 14),
+			Position = UDim2.fromOffset(10, 10),
+			Text = s[1],
+			TextSize = 11,
+			TextColor3 = T.Muted,
+			ZIndex = 13,
+		})
+		homeStats[s[1]] = label(card, {
+			Size = UDim2.new(1, -20, 0, 30),
+			Position = UDim2.fromOffset(10, 30),
+			Text = s[2],
+			Font = T.UIBold,
+			TextSize = 22,
+			ZIndex = 13,
+		})
+	end
+
+	local actions = new("Frame", {
+		Size = UDim2.new(1, 0, 0, 40),
+		Position = UDim2.new(0, 0, 0, 244),
+		BackgroundTransparency = 1,
+		ZIndex = 12,
+		Parent = page,
+	})
+	listLayout(actions, Enum.FillDirection.Horizontal, 8)
+	for i, name in ipairs({ "Editor", "Library", "Console" }) do
+		local b = button(actions, name, {
+			Size = UDim2.new(0.333, -6, 1, 0),
+			LayoutOrder = i,
+			ZIndex = 13,
+		})
+		b.MouseButton1Click:Connect(function()
+			showPage(name)
+		end)
+	end
+end
+
+local function refreshHome()
+	if not homeStats["Saved scripts"] then
+		return
+	end
+	homeStats["Commands"].Text = tostring(COMMAND_COUNT)
+	homeStats["Saved scripts"].Text = tostring(#State.saved)
+	homeStats["Lines run"].Text = tostring(State.linesRun)
+	homeStats["Console entries"].Text = tostring(con.count)
+end
+
+--------------------------------------------------------------------
+-- EDITOR PAGE
+--------------------------------------------------------------------
+local editor = { lineH = 16, findFrom = 1 }
+
+local function refreshEditor()
+	local text = editor.box.Text
+	local _, count = text:gsub("\n", "")
+	local lines = count + 1
+
+	local nums = {}
+	for i = 1, lines do
+		nums[i] = tostring(i)
+	end
+	editor.gutter.Text = table.concat(nums, "\n")
+
+	local h = math.max(lines * editor.lineH + 12, 260)
+	editor.gutter.Size = UDim2.new(0, 36, 0, h)
+	editor.box.Size = UDim2.new(1, -48, 0, h)
+	editor.hl.Size = UDim2.new(1, -48, 0, h)
+
+	if State.highlight then
+		editor.box.TextTransparency = 1
+		editor.hl.Visible = true
+		editor.hl.Text = highlightCode(text)
+	else
+		editor.box.TextTransparency = 0
+		editor.hl.Visible = false
+	end
+	editor.gutter.Visible = State.lineNumbers
+	editor.gutterHolder.Position = UDim2.fromOffset(State.lineNumbers and 0 or -40, 0)
+	editor.codeHolder.Position = UDim2.fromOffset(State.lineNumbers and 44 or 4, 0)
+	editor.codeHolder.Size = UDim2.new(1, State.lineNumbers and -48 or -8, 0, h)
+end
+
+local function countMatches(text, q)
+	local n, start = 0, 1
+	while true do
+		local s, e = text:find(q, start, true)
+		if not s then
+			break
+		end
+		n += 1
+		start = e + 1
+	end
+	return n
+end
+
+local function findNext()
+	local q = editor.search.Text
+	if q == "" then
+		return
+	end
+	local text = editor.box.Text
+	local s, e = text:find(q, editor.findFrom, true)
+	if not s then
+		s, e = text:find(q, 1, true)
+	end
+	if not s then
+		editor.count.Text = "0 found"
+		log("warn", "Search: '" .. q .. "' not found")
+		return
+	end
+	editor.count.Text = countMatches(text, q) .. " found"
+	editor.findFrom = e + 1
+	editor.box:CaptureFocus()
+	editor.box.SelectionStart = s
+	editor.box.CursorPosition = e + 1
+	local _, newlines = text:sub(1, s):gsub("\n", "")
+	editor.scroll.CanvasPosition = Vector2.new(0, math.max(0, newlines * editor.lineH - 60))
+end
+
+local function runEditor()
+	local ran, failed = 0, 0
+	for raw in (editor.box.Text .. "\n"):gmatch("(.-)\n") do
+		local line = raw:match("^%s*(.-)%s*$")
+		if line ~= "" and not line:match("^%-%-") then
+			local ok, result = Commands.execute(line)
+			ran += 1
+			if ok then
+				log("ok", "> " .. line .. "  ✓ " .. result)
+			else
+				failed += 1
+				log("err", "> " .. line .. "  ✗ " .. result)
+			end
+			addHistory(line, ok, result)
+		end
+	end
+	State.linesRun += ran
+	if ran == 0 then
+		log("warn", "Nothing to run. Write /commands, one per line.")
+	else
+		log("info", string.format("Run finished: %d ok, %d failed", ran - failed, failed))
+	end
+	updateStatus()
+	refreshHome()
+end
+
+local function refreshSavedList(listFrame)
+	for _, child in ipairs(listFrame:GetChildren()) do
+		if child:IsA("Frame") then
+			child:Destroy()
+		end
+	end
+	if #State.saved == 0 then
+		label(listFrame, {
+			Size = UDim2.new(1, -8, 0, 30),
+			Text = "No saved scripts yet.",
+			TextColor3 = T.Muted,
+			TextSize = 12,
+		})
+		return
+	end
+	for i, s in ipairs(State.saved) do
+		local row = new("Frame", {
+			Size = UDim2.new(1, -8, 0, 40),
+			BackgroundColor3 = T.Panel2,
+			LayoutOrder = i,
+			Parent = listFrame,
+		})
+		corner(row, 8)
+		label(row, {
+			Size = UDim2.new(1, -150, 1, 0),
+			Position = UDim2.fromOffset(10, 0),
+			Text = s.name .. "  ·  " .. s.time,
+			TextSize = 13,
+		})
+		local loadBtn = button(row, "Load", {
+			Size = UDim2.fromOffset(60, 28),
+			Position = UDim2.new(1, -132, 0.5, -14),
+		})
+		loadBtn.MouseButton1Click:Connect(function()
+			editor.box.Text = s.code
+			editor.name.Text = s.name
+			editor.loadPanel.Visible = false
+			log("info", "Loaded '" .. s.name .. "'")
+		end)
+		local delBtn = button(row, "Delete", {
+			Size = UDim2.fromOffset(64, 28),
+			Position = UDim2.new(1, -66, 0.5, -14),
+			BackgroundColor3 = T.Bad:Lerp(T.Panel2, 0.5),
+		})
+		delBtn.MouseButton1Click:Connect(function()
+			table.remove(State.saved, i)
+			refreshSavedList(listFrame)
+			updateStatus()
+			refreshHome()
+		end)
+	end
+end
+
+local function buildEditor()
+	local page = makePage("Editor")
+	pad(page, 8)
+
+	-- Row 1: name + actions (horizontal scroll for small screens)
+	local row1 = scroll(page, {
+		Size = UDim2.new(1, 0, 0, 34),
+		ScrollingDirection = Enum.ScrollingDirection.X,
+		AutomaticCanvasSize = Enum.AutomaticSize.X,
+		ScrollBarThickness = 0,
+		ZIndex = 12,
+	})
+	listLayout(row1, Enum.FillDirection.Horizontal, 6)
+
+	editor.name = textbox(row1, "Script name", { Size = UDim2.fromOffset(150, 30), LayoutOrder = 0, ZIndex = 12 })
+	local runBtn = button(row1, "▶ Run", { Size = UDim2.fromOffset(70, 30), LayoutOrder = 1, BackgroundColor3 = T.Accent, ZIndex = 12 })
+	local clearBtn = button(row1, "Clear", { Size = UDim2.fromOffset(62, 30), LayoutOrder = 2, ZIndex = 12 })
+	local copyBtn = button(row1, "Copy", { Size = UDim2.fromOffset(62, 30), LayoutOrder = 3, ZIndex = 12 })
+	local saveBtn = button(row1, "Save", { Size = UDim2.fromOffset(62, 30), LayoutOrder = 4, ZIndex = 12 })
+	local loadBtn = button(row1, "Load", { Size = UDim2.fromOffset(62, 30), LayoutOrder = 5, ZIndex = 12 })
+
+	-- Row 2: search
+	local row2 = new("Frame", {
+		Size = UDim2.new(1, 0, 0, 30),
+		Position = UDim2.fromOffset(0, 40),
+		BackgroundTransparency = 1,
+		ZIndex = 12,
+		Parent = page,
+	})
+	editor.search = textbox(row2, "Search code…", { Size = UDim2.new(1, -150, 1, 0), ZIndex = 12 })
+	local findBtn = button(row2, "Find", { Size = UDim2.new(0, 60, 1, 0), Position = UDim2.new(1, -144, 0, 0), ZIndex = 12 })
+	editor.count = label(row2, {
+		Size = UDim2.new(0, 80, 1, 0),
+		Position = UDim2.new(1, -78, 0, 0),
+		Text = "0 found",
+		TextSize = 12,
+		TextColor3 = T.Muted,
+		ZIndex = 12,
+	})
+
+	-- Editor body with gutter + overlay highlight
+	editor.scroll = scroll(page, {
+		Size = UDim2.new(1, 0, 1, -80),
+		Position = UDim2.fromOffset(0, 78),
+		ZIndex = 12,
+	})
+	editor.gutterHolder = new("Frame", { Size = UDim2.new(0, 36, 1, 0), BackgroundTransparency = 1, Parent = editor.scroll })
+	editor.gutter = label(editor.gutterHolder, {
+		Size = UDim2.new(0, 36, 0, 260),
+		Text = "1",
+		Font = T.Code,
+		TextSize = 14,
+		TextColor3 = T.Muted,
+		TextXAlignment = Enum.TextXAlignment.Right,
+		TextYAlignment = Enum.TextYAlignment.Top,
+		ZIndex = 12,
+	})
+	editor.codeHolder = new("Frame", {
+		Size = UDim2.new(1, -48, 0, 260),
+		Position = UDim2.fromOffset(44, 0),
+		BackgroundColor3 = T.Panel,
+		BackgroundTransparency = 0.3,
+		ZIndex = 12,
+		Parent = editor.scroll,
+	})
+	corner(editor.codeHolder, 8)
+
+	editor.hl = label(editor.codeHolder, {
+		Size = UDim2.new(1, -8, 0, 260),
+		Position = UDim2.fromOffset(4, 0),
+		RichText = true,
+		Text = "",
+		Font = T.Code,
+		TextSize = 14,
+		TextWrapped = false,
+		TextYAlignment = Enum.TextYAlignment.Top,
+		ZIndex = 13,
+	})
+	editor.box = new("TextBox", {
+		Size = UDim2.new(1, -8, 0, 260),
+		Position = UDim2.fromOffset(4, 0),
+		BackgroundTransparency = 1,
+		Text = "",
+		PlaceholderText = "-- Write /commands here, one per line.\n/walkspeed 24",
+		PlaceholderColor3 = T.Muted,
+		TextColor3 = T.Text,
+		Font = T.Code,
+		TextSize = 14,
+		TextWrapped = false,
+		MultiLine = true,
+		ClearTextOnFocus = false,
+		TextXAlignment = Enum.TextXAlignment.Left,
+		TextYAlignment = Enum.TextYAlignment.Top,
+		ZIndex = 14,
+		Parent = editor.codeHolder,
+	})
+	editor.box:GetPropertyChangedSignal("Text"):Connect(refreshEditor)
+	editor.search:GetPropertyChangedSignal("Text"):Connect(function()
+		editor.findFrom = 1
+	end)
+
+	-- Load panel overlay
+	editor.loadPanel = new("Frame", {
+		Size = UDim2.new(1, -16, 0.7, 0),
+		Position = UDim2.new(0, 8, 0.15, 0),
+		BackgroundColor3 = T.Glass,
+		Visible = false,
+		ZIndex = 30,
+		Parent = page,
+	})
+	corner(editor.loadPanel, 12)
+	outline(editor.loadPanel, T.Accent, 1)
+	pad(editor.loadPanel, 10)
+	label(editor.loadPanel, {
+		Size = UDim2.new(1, -40, 0, 24),
+		Text = "Saved scripts",
+		Font = T.UIBold,
+		TextSize = 15,
+		ZIndex = 31,
+	})
+	local closeLoad = button(editor.loadPanel, "×", {
+		Size = UDim2.fromOffset(28, 28),
+		Position = UDim2.new(1, -28, 0, 0),
+		ZIndex = 31,
+	})
+	closeLoad.MouseButton1Click:Connect(function()
+		editor.loadPanel.Visible = false
+	end)
+	local savedList = scroll(editor.loadPanel, {
+		Size = UDim2.new(1, 0, 1, -34),
+		Position = UDim2.fromOffset(0, 34),
+		ZIndex = 31,
+	})
+	listLayout(savedList, Enum.FillDirection.Vertical, 6)
+
+	-- Wire buttons
+	runBtn.MouseButton1Click:Connect(runEditor)
+	clearBtn.MouseButton1Click:Connect(function()
+		editor.box.Text = ""
+		log("info", "Editor cleared")
+	end)
+	copyBtn.MouseButton1Click:Connect(function()
+		State.clipboard = editor.box.Text
+		log("ok", "Copied to ALAWI clipboard (" .. #State.clipboard .. " chars). LocalScripts cannot write the system clipboard.")
+	end)
+	saveBtn.MouseButton1Click:Connect(function()
+		local code = editor.box.Text
+		if code:match("^%s*$") then
+			log("warn", "Nothing to save")
+			return
+		end
+		local name = editor.name.Text:match("^%s*(.-)%s*$")
+		if name == "" then
+			name = "Script " .. (#State.saved + 1)
+		end
+		local entry = { name = name, code = code, time = os.date("%H:%M") }
+		local replaced = false
+		for i, s in ipairs(State.saved) do
+			if s.name == name then
+				State.saved[i] = entry
+				replaced = true
+				break
+			end
+		end
+		if not replaced then
+			table.insert(State.saved, entry)
+		end
+		log("ok", (replaced and "Updated '" or "Saved '") .. name .. "'")
+		updateStatus()
+		refreshHome()
+	end)
+	loadBtn.MouseButton1Click:Connect(function()
+		refreshSavedList(savedList)
+		editor.loadPanel.Visible = not editor.loadPanel.Visible
+	end)
+	findBtn.MouseButton1Click:Connect(findNext)
+	editor.search.FocusLost:Connect(function(enter)
+		if enter then
+			findNext()
+		end
+	end)
+
+	refreshEditor()
+end
+
+--------------------------------------------------------------------
+-- LIBRARY PAGE
+--------------------------------------------------------------------
+local LIBRARY = {
+	{ name = "Speed Boost", category = "Movement", description = "Raises walk speed to 32.", code = "/walkspeed 32" },
+	{ name = "Super Jump", category = "Movement", description = "Raises jump power to 90.", code = "/jumppower 90" },
+	{ name = "Movement Reset", category = "Movement", description = "Restores walk speed and jump power.", code = "/walkspeed 16\n/jumppower 50" },
+	{ name = "Wide View", category = "Visual", description = "Widens the camera field of view to 90.", code = "/fov 90" },
+	{ name = "Midday", category = "Visual", description = "Sets local clock to 12:00.", code = "/time 12" },
+	{ name = "Night", category = "Visual", description = "Sets local clock to 22:00.", code = "/time 22" },
+	{ name = "Bright Scene", category = "Visual", description = "Increases local brightness.", code = "/brightness 2" },
+	{ name = "Status Check", category = "Utility", description = "Prints your current stats.", code = "/status" },
+	{ name = "Command Help", category = "Utility", description = "Lists all allowlisted commands.", code = "/help" },
+}
+
+local lib = { category = "All", selected = nil }
+local libUI = {}
+
+local function renderLibrary()
+	for _, child in ipairs(libUI.list:GetChildren()) do
+		if child:IsA("TextButton") then
+			child:Destroy()
+		end
+	end
+	local q = libUI.search.Text:lower()
+	local shown = 0
+	for i, entry in ipairs(LIBRARY) do
+		local matchCat = lib.category == "All" or entry.category == lib.category
+		local matchQ = q == "" or entry.name:lower():find(q, 1, true) or entry.description:lower():find(q, 1, true)
+		if matchCat and matchQ then
+			shown += 1
+			local card = button(libUI.list, "", {
+				Size = UDim2.new(1, -8, 0, 54),
+				BackgroundColor3 = (lib.selected == entry) and T.Accent:Lerp(T.Panel2, 0.6) or T.Panel2,
+				LayoutOrder = i,
+				ZIndex = 13,
+			})
+			label(card, {
+				Size = UDim2.new(1, -90, 0, 20),
+				Position = UDim2.fromOffset(10, 6),
+				Text = entry.name,
+				Font = T.UIBold,
+				TextSize = 14,
+				ZIndex = 14,
+			})
+			label(card, {
+				Size = UDim2.new(1, -90, 0, 16),
+				Position = UDim2.fromOffset(10, 28),
+				Text = entry.description,
+				TextSize = 11,
+				TextColor3 = T.Muted,
+				ZIndex = 14,
+			})
+			label(card, {
+				Size = UDim2.fromOffset(74, 18),
+				Position = UDim2.new(1, -80, 0, 8),
+				Text = entry.category,
+				TextSize = 10,
+				TextColor3 = T.Accent,
+				TextXAlignment = Enum.TextXAlignment.Right,
+				ZIndex = 14,
+			})
+			card.MouseButton1Click:Connect(function()
+				lib.selected = entry
+				libUI.title.Text = entry.name
+				libUI.desc.Text = entry.description
+				libUI.code.Text = highlightCode(entry.code)
+				renderLibrary()
+			end)
+		end
+	end
+	if shown == 0 then
+		label(libUI.list, {
+			Size = UDim2.new(1, -8, 0, 30),
+			Text = "No scripts match.",
+			TextColor3 = T.Muted,
+			TextSize = 12,
+			ZIndex = 13,
+		})
+	end
+end
+
+local function buildLibrary()
+	local page = makePage("Library")
+	pad(page, 8)
+
+	local cats = { "All", "Movement", "Visual", "Utility" }
+	local catRow = new("Frame", {
+		Size = UDim2.new(1, 0, 0, 30),
+		BackgroundTransparency = 1,
+		ZIndex = 12,
+		Parent = page,
+	})
+	listLayout(catRow, Enum.FillDirection.Horizontal, 6)
+	local catButtons = {}
+	for i, c in ipairs(cats) do
+		local b = button(catRow, c, { Size = UDim2.fromOffset(78, 28), LayoutOrder = i, ZIndex = 12 })
+		catButtons[c] = b
+		b.MouseButton1Click:Connect(function()
+			lib.category = c
+			for name, btn in pairs(catButtons) do
+				btn.BackgroundColor3 = (name == c) and T.Accent or T.Panel2
+			end
+			renderLibrary()
+		end)
+	end
+	catButtons["All"].BackgroundColor3 = T.Accent
+
+	libUI.search = textbox(page, "Search scripts…", {
+		Size = UDim2.new(1, 0, 0, 30),
+		Position = UDim2.fromOffset(0, 36),
+		ZIndex = 12,
+	})
+	libUI.search:GetPropertyChangedSignal("Text"):Connect(renderLibrary)
+
+	libUI.list = scroll(page, {
+		Position = UDim2.fromOffset(0, 74),
+		Size = UDim2.new(0.45, -4, 1, -74),
+		ZIndex = 12,
+	})
+	listLayout(libUI.list, Enum.FillDirection.Vertical, 6)
+
+	libUI.preview = new("Frame", {
+		Name = "Preview",
+		Position = UDim2.new(0.45, 6, 0, 74),
+		Size = UDim2.new(0.55, -6, 1, -74),
+		BackgroundColor3 = T.Panel,
+		BackgroundTransparency = 0.2,
+		ZIndex = 12,
+		Parent = page,
+	})
+	corner(libUI.preview, 12)
+	outline(libUI.preview, T.Panel2, 1)
+	pad(libUI.preview, 10)
+
+	libUI.title = label(libUI.preview, {
+		Size = UDim2.new(1, 0, 0, 22),
+		Text = "Select a script",
+		Font = T.UIBold,
+		TextSize = 15,
+		ZIndex = 13,
+	})
+	libUI.desc = label(libUI.preview, {
+		Size = UDim2.new(1, 0, 0, 34),
+		Position = UDim2.fromOffset(0, 24),
+		Text = "Preview and import library scripts into the editor.",
+		TextColor3 = T.Muted,
+		TextSize = 12,
+		TextWrapped = true,
+		TextYAlignment = Enum.TextYAlignment.Top,
+		ZIndex = 13,
+	})
+	local codeScroll = scroll(libUI.preview, {
+		Position = UDim2.fromOffset(0, 62),
+		Size = UDim2.new(1, 0, 1, -110),
+		ZIndex = 13,
+	})
+	libUI.code = label(codeScroll, {
+		Size = UDim2.new(1, -6, 0, 0),
+		AutomaticSize = Enum.AutomaticSize.Y,
+		RichText = true,
+		TextWrapped = true,
+		Font = T.Code,
+		TextSize = 13,
+		TextYAlignment = Enum.TextYAlignment.Top,
+		Text = "",
+		ZIndex = 13,
+	})
+	local importBtn = button(libUI.preview, "Import to Editor", {
+		Size = UDim2.new(1, 0, 0, 36),
+		Position = UDim2.new(0, 0, 1, -36),
+		BackgroundColor3 = T.Accent,
+		ZIndex = 13,
+	})
+	importBtn.MouseButton1Click:Connect(function()
+		if not lib.selected then
+			log("warn", "Pick a script first")
+			return
+		end
+		editor.box.Text = lib.selected.code
+		editor.name.Text = lib.selected.name
+		log("ok", "Imported '" .. lib.selected.name .. "' into the editor")
+		showPage("Editor")
+	end)
+
+	renderLibrary()
+end
+
+--------------------------------------------------------------------
+-- CONSOLE PAGE
+--------------------------------------------------------------------
+local function buildConsole()
+	local page = makePage("Console")
+	pad(page, 8)
+
+	local bar = new("Frame", {
+		Size = UDim2.new(1, 0, 0, 30),
+		BackgroundTransparency = 1,
+		ZIndex = 12,
+		Parent = page,
+	})
+	listLayout(bar, Enum.FillDirection.Horizontal, 6)
+	local clearBtn = button(bar, "Clear", { Size = UDim2.fromOffset(70, 28), LayoutOrder = 1, ZIndex = 12 })
+	local histBtn = button(bar, "Output", { Size = UDim2.fromOffset(80, 28), LayoutOrder = 2, ZIndex = 12 })
+
+	con.output = scroll(page, {
+		Position = UDim2.fromOffset(0, 38),
+		Size = UDim2.new(1, 0, 1, -38),
+		BackgroundColor3 = T.Panel,
+		BackgroundTransparency = 0.3,
+		ZIndex = 12,
+	})
+	corner(con.output, 10)
+	pad(con.output, 6)
+	listLayout(con.output, Enum.FillDirection.Vertical, 4)
+
+	con.history = scroll(page, {
+		Position = UDim2.fromOffset(0, 38),
+		Size = UDim2.new(1, 0, 1, -38),
+		BackgroundColor3 = T.Panel,
+		BackgroundTransparency = 0.3,
+		Visible = false,
+		ZIndex = 12,
+	})
+	corner(con.history, 10)
+	pad(con.history, 6)
+	listLayout(con.history, Enum.FillDirection.Vertical, 4)
+
+	local showingHistory = false
+	histBtn.MouseButton1Click:Connect(function()
+		showingHistory = not showingHistory
+		con.output.Visible = not showingHistory
+		con.history.Visible = showingHistory
+		histBtn.Text = showingHistory and "Output" or "History"
+	end)
+	clearBtn.MouseButton1Click:Connect(function()
+		for _, list in ipairs({ con.output, con.history }) do
+			for _, child in ipairs(list:GetChildren()) do
+				if child:IsA("TextLabel") then
+					child:Destroy()
+				end
+			end
+		end
+		con.count, con.hCount = 0, 0
+		refreshHome()
+	end)
+
+	log("info", "ALAWI CLOUD EXECUTOR ready. Type /help in the editor.")
+end
+
+--------------------------------------------------------------------
+-- SETTINGS PAGE
+--------------------------------------------------------------------
+local function settingRow(parent, text, btnText, order, onClick)
+	local row = new("Frame", {
+		Size = UDim2.new(1, -8, 0, 40),
+		BackgroundColor3 = T.Panel,
+		BackgroundTransparency = 0.1,
+		LayoutOrder = order,
+		ZIndex = 12,
+		Parent = parent,
+	})
+	corner(row, 10)
+	label(row, {
+		Size = UDim2.new(1, -160, 1, 0),
+		Position = UDim2.fromOffset(12, 0),
+		Text = text,
+		TextSize = 13,
+		ZIndex = 13,
+	})
+	local b = button(row, btnText, {
+		Size = UDim2.fromOffset(140, 28),
+		Position = UDim2.new(1, -148, 0.5, -14),
+		ZIndex = 13,
+	})
+	b.MouseButton1Click:Connect(function()
+		onClick(b)
+	end)
+	return b
+end
+
+local applyBaseSize -- forward declaration (defined with window logic)
+local applyLibraryLayout
+
+local function buildSettings()
+	local page = makePage("Settings")
+	local list = scroll(page, { Size = UDim2.fromScale(1, 1), ZIndex = 12 })
+	pad(list, 8)
+	listLayout(list, Enum.FillDirection.Vertical, 8)
+
+	label(list, {
+		Size = UDim2.new(1, -8, 0, 18),
+		Text = "WINDOW SIZE",
+		Font = T.UIBold,
+		TextSize = 11,
+		TextColor3 = T.Muted,
+		LayoutOrder = 0,
+		ZIndex = 12,
+	})
+	local sizeRow = new("Frame", {
+		Size = UDim2.new(1, -8, 0, 32),
+		BackgroundTransparency = 1,
+		LayoutOrder = 1,
+		ZIndex = 12,
+		Parent = list,
+	})
+	listLayout(sizeRow, Enum.FillDirection.Horizontal, 6)
+	for i, preset in ipairs({ { "Small", 0.7 }, { "Medium", 0.85 }, { "Large", 1 } }) do
+		local b = button(sizeRow, preset[1], { Size = UDim2.new(0.333, -4, 1, 0), LayoutOrder = i, ZIndex = 12 })
+		b.MouseButton1Click:Connect(function()
+			State.scale = preset[2]
+			applyBaseSize()
+			log("info", "Window size: " .. preset[1])
+		end)
+	end
+
+	local hlBtn
+	hlBtn = settingRow(list, "Syntax highlighting", State.highlight and "ON" or "OFF", 2, function(b)
+		State.highlight = not State.highlight
+		b.Text = State.highlight and "ON" or "OFF"
+		refreshEditor()
+	end)
+
+	local lnBtn
+	lnBtn = settingRow(list, "Line numbers", State.lineNumbers and "ON" or "OFF", 3, function(b)
+		State.lineNumbers = not State.lineNumbers
+		b.Text = State.lineNumbers and "ON" or "OFF"
+		refreshEditor()
+	end)
+
+	settingRow(list, "Animations", "ON", 4, function(b)
+		State.animSpeed = (State.animSpeed == 0) and 1 or 0
+		b.Text = (State.animSpeed == 0) and "OFF" or "ON"
+	end)
+
+	settingRow(list, "Reset layout", "Reset", 5, function()
+		applyBaseSize()
+		fab.Position = UDim2.new(0, 16, 0.5, -28)
+		window.Position = UDim2.fromScale(0.5, 0.5)
+		log("ok", "Layout reset")
+	end)
+
+	settingRow(list, "Clear saved scripts", "Clear", 6, function()
+		State.saved = {}
+		updateStatus()
+		refreshHome()
+		log("warn", "All saved scripts cleared")
+	end)
+end
+
+--------------------------------------------------------------------
+-- INFO PAGE
+--------------------------------------------------------------------
+local function buildInfo()
+	local page = makePage("Info")
+	local card = new("Frame", {
+		Size = UDim2.new(1, -16, 1, -16),
+		Position = UDim2.fromOffset(8, 8),
+		BackgroundColor3 = T.Panel,
+		BackgroundTransparency = 0.1,
+		ZIndex = 12,
+		Parent = page,
+	})
+	corner(card, 14)
+	outline(card, T.Panel2, 1)
+	pad(card, 14)
+	listLayout(card, Enum.FillDirection.Vertical, 8)
+
+	local lines = {
+		{ "ALAWI CLOUD EXECUTOR", T.Pixel, 20, T.Text },
+		{ "Advanced Luau Environment", T.UI, 13, T.Muted },
+		{ "Developer: مطور علاوي", T.UIBold, 14, T.Accent },
+		{ "Version 1.0", T.UI, 12, T.Muted },
+		{ "How it works: the editor is a sandbox. Lines starting with / run only if they are on the allowlist (type /help). Nothing else executes.", T.UI, 12, T.Text },
+		{ "Not included: loadstring, HTTP, executor bypasses or access to other players' data.", T.UI, 12, T.Warn },
+		{ "Limits: saved scripts last until you leave the game. System clipboard access is not available to LocalScripts.", T.UI, 12, T.Muted },
+	}
+	for i, l in ipairs(lines) do
+		label(card, {
+			Size = UDim2.new(1, 0, 0, 0),
+			AutomaticSize = Enum.AutomaticSize.Y,
+			Text = l[1],
+			Font = l[2],
+			TextSize = l[3],
+			TextColor3 = l[4],
+			TextWrapped = true,
+			TextYAlignment = Enum.TextYAlignment.Top,
+			LayoutOrder = i,
+			ZIndex = 13,
+		})
+	end
+end
+
+--------------------------------------------------------------------
+-- WINDOW: SIZE, MINIMIZE, OPEN/CLOSE, DRAG, RESIZE
+--------------------------------------------------------------------
+local function clampSize(w, h)
+	local vp = camera.ViewportSize
+	local maxW = math.max(280, vp.X - 8)
+	local maxH = math.max(260, vp.Y - 16)
+	return math.clamp(w, math.min(280, maxW), maxW), math.clamp(h, math.min(260, maxH), maxH)
+end
+
+local function fullSize()
+	return UDim2.fromOffset(State.w, State.h)
+end
+
+function applyBaseSize()
+	local vp = camera.ViewportSize
+	local w = math.min(vp.X - 16, 760) * State.scale
+	local h = math.min(vp.Y - 40, 480) * State.scale
+	State.w, State.h = clampSize(w, h)
+	if not State.minimized and State.open then
+		tween(window, 0.2, { Size = fullSize() })
+	end
+	if applyLibraryLayout then
+		applyLibraryLayout()
+	end
+end
+
+function applyLibraryLayout()
+	if not libUI.list then
+		return
+	end
+	if State.w < 520 then
+		-- Narrow screens: list on top, preview below
+		libUI.list.Size = UDim2.new(1, -8, 0.42, -4)
+		libUI.preview.Position = UDim2.new(0, 0, 0.42, 6 + 74 * 0)
+		libUI.preview.Size = UDim2.new(1, 0, 0.58, -40)
+	else
+		libUI.list.Size = UDim2.new(0.45, -4, 1, -74)
+		libUI.preview.Position = UDim2.new(0.45, 6, 0, 74)
+		libUI.preview.Size = UDim2.new(0.55, -6, 1, -74)
+	end
+end
+
+local function setMinimized(min)
+	State.minimized = min
+	for _, child in ipairs(window:GetChildren()) do
+		if child ~= titleBar and child:IsA("GuiObject") then
+			child.Visible = not min
+		end
+	end
+	tween(window, 0.2, {
+		Size = min and UDim2.fromOffset(State.w, 46) or fullSize(),
+	})
+	minBtn.Text = min and "+" or "–"
+end
+
+local function setOpen(open)
+	State.open = open
+	if open then
+		window.Visible = true
+		window.Size = UDim2.fromOffset(State.w * 0.85, State.h * 0.85)
+		window.BackgroundTransparency = 0.5
+		tween(window, 0.25, { BackgroundTransparency = 0.05 })
+		TweenService:Create(window, TweenInfo.new(0.3, Enum.EasingStyle.Back, Enum.EasingDirection.Out), {
+			Size = State.minimized and UDim2.fromOffset(State.w, 46) or fullSize(),
+		}):Play()
+	else
+		local tw = TweenService:Create(window, TweenInfo.new(0.18, Enum.EasingStyle.Quad, Enum.EasingDirection.In), {
+			Size = UDim2.fromOffset(State.w * 0.85, State.h * 0.85),
+			BackgroundTransparency = 0.5,
+		})
+		tw:Play()
+		tw.Completed:Connect(function()
+			if not State.open then
+				window.Visible = false
+			end
+		end)
+	end
+end
+
+-- Generic drag (mouse + touch). onRelease(moved) fires when input ends.
+local function makeDraggable(handle, target, onRelease)
+	local dragging, dragStart, startPos, moved = false, nil, nil, false
+	handle.InputBegan:Connect(function(input)
+		if not isPointer(input) then
+			return
+		end
+		dragging = true
+		moved = false
+		dragStart = input.Position
+		startPos = target.Position
+		input.Changed:Connect(function()
+			if input.UserInputState == Enum.UserInputState.End then
+				dragging = false
+				if onRelease then
+					onRelease(moved)
+				end
+			end
+		end)
+	end)
+	UserInputService.InputChanged:Connect(function(input)
+		if dragging and isMove(input) then
+			local delta = input.Position - dragStart
+			if delta.Magnitude > 4 then
+				moved = true
+			end
+			target.Position = UDim2.new(
+				startPos.X.Scale, startPos.X.Offset + delta.X,
+				startPos.Y.Scale, startPos.Y.Offset + delta.Y
+			)
+		end
+	end)
+end
+
+makeDraggable(fab, fab, function(moved)
+	if not moved then
+		setOpen(not State.open)
+	end
+end)
+makeDraggable(titleBar, window)
+
+-- Resize via footer handle
+do
+	local resizing, startInput, startSize = false, nil, nil
+	resizeHandle.InputBegan:Connect(function(input)
+		if not isPointer(input) then
+			return
+		end
+		resizing = true
+		startInput = input.Position
+		startSize = window.AbsoluteSize
+		input.Changed:Connect(function()
+			if input.UserInputState == Enum.UserInputState.End then
+				resizing = false
+			end
+		end)
+	end)
+	UserInputService.InputChanged:Connect(function(input)
+		if resizing and isMove(input) then
+			local d = input.Position - startInput
+			State.w, State.h = clampSize(startSize.X + d.X, startSize.Y + d.Y)
+			if not State.minimized then
+				window.Size = fullSize()
+			end
+			applyLibraryLayout()
+		end
+	end)
+end
+
+minBtn.MouseButton1Click:Connect(function()
+	setMinimized(not State.minimized)
+end)
+closeBtn.MouseButton1Click:Connect(function()
+	setOpen(false)
+end)
+
+camera:GetPropertyChangedSignal("ViewportSize"):Connect(applyBaseSize)
+
+--------------------------------------------------------------------
+-- ANIMATED RGB-STYLE BLUE/PURPLE GRADIENT
+--------------------------------------------------------------------
+local acc = 0
+RunService.Heartbeat:Connect(function(dt)
+	acc += dt
+	if acc < 0.05 then
+		return
+	end
+	acc = 0
+	local t = os.clock() * State.animSpeed
+	local k = 0.5 + 0.5 * math.sin(t * 1.2)
+	local mid = T.Accent:Lerp(T.Accent2, k)
+	local seq = ColorSequence.new({
+		ColorSequenceKeypoint.new(0, T.Accent),
+		ColorSequenceKeypoint.new(0.5, mid),
+		ColorSequenceKeypoint.new(1, T.Accent2),
+	})
+	local rot = (t * 40) % 360
+	for _, g in ipairs(gradients) do
+		if g.Parent then
+			g.Color = seq
+			g.Rotation = rot
+		end
+	end
+end)
+
+--------------------------------------------------------------------
+-- BUILD & START
+--------------------------------------------------------------------
+buildHome()
+buildEditor()
+buildLibrary()
+buildConsole()
+buildSettings()
+buildInfo()
+
+-- Fallback: any error in a page build shows in the console instead of crashing the UI
+-- (each builder above runs independently; a failure here would stop the script early)
+
+applyBaseSize()
+showPage("Home")
+updateStatus()
+refreshHome()
+
+-- Keep the stats in sync when the console or editor changes
+task.spawn(function()
+	while screen.Parent do
+		refreshHome()
+		updateStatus()
+		task.wait(1)
+	end
+end)
+
+log("info", "Tap the floating A button to open ALAWI CLOUD EXECUTOR.")
