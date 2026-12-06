@@ -14408,9 +14408,23 @@ Main = (function()
 			service.Players.LocalPlayer:WaitForChild("PlayerGui")
 	end
 	
+	Main.RoundAll = function(gui)
+		-- Give every visible panel, button, input and scroll area a rounded corner
+		for _,obj in ipairs(gui:GetDescendants()) do
+			if (obj:IsA("Frame") or obj:IsA("TextButton") or obj:IsA("ImageButton") or obj:IsA("TextBox") or obj:IsA("ScrollingFrame")) and obj.BackgroundTransparency < 1 then
+				if not obj:FindFirstChildOfClass("UICorner") then
+					local corner = Instance.new("UICorner")
+					corner.CornerRadius = (obj.Size.Y.Offset > 150 or obj.Size.Y.Scale > 0.5) and UDim.new(0,14) or UDim.new(0,8)
+					corner.Parent = obj
+				end
+			end
+		end
+	end
+
 	Main.SecureGui = function(gui)
 		--warn("Secured: "..gui.Name)
 		gui.Name = "_DPP_".. Main.GetRandomString()
+		Main.RoundAll(gui)
 		-- service already using cloneref
 		if gethui then
 			gui.Parent = gethui()
@@ -15451,7 +15465,7 @@ Main = (function()
 	Main.SetMainGuiOpen = function(val)
 		Main.MainGuiOpen = val
 
-		Main.MainGui.OpenButton.Text = val and "Close" or "ALAWI DEX"
+		Main.MainGui.OpenButton.Text = val and "X" or "ALAWI"
 		if val then Main.MainGui.OpenButton.MainFrame.Visible = true end
 		Main.MainGui.OpenButton.MainFrame:TweenSize(val and UDim2.new(0,224,0,200) or UDim2.new(0,0,0,0),Enum.EasingDirection.Out,Enum.EasingStyle.Quad,0.2,true)
 		--Main.MainGui.OpenButton.BackgroundTransparency = val and 0 or (Lib.CheckMouseInGui(Main.MainGui.OpenButton) and 0 or 0.2)
@@ -15508,17 +15522,67 @@ Main = (function()
 		Main.MainGuiOpen = false
 
 		local openButton = gui.OpenButton
-		if env.isonmobile then
-			openButton.Size = UDim2.new(0,120,0,40)
-			openButton.Position = UDim2.new(0.5,0,0,8)
-			openButton.TextSize = 15
-			local corner = openButton:FindFirstChildOfClass("UICorner")
-			if corner then corner.CornerRadius = UDim.new(1,0) end
-		end
+		-- Circular portal button (larger on touch devices)
+		local portalSize = env.isonmobile and 60 or 52
+		openButton.Size = UDim2.new(0,portalSize,0,portalSize)
+		openButton.Position = UDim2.new(0.5,0,0,8)
+		openButton.Text = "ALAWI"
+		openButton.TextSize = 12
+		openButton.TextWrapped = false
+		local portalCorner = openButton:FindFirstChildOfClass("UICorner") or Instance.new("UICorner")
+		portalCorner.CornerRadius = UDim.new(1,0)
+		portalCorner.Parent = openButton
+
+		-- Animated RGB ring
+		local ring = Instance.new("UIStroke")
+		ring.Thickness = 2
+		ring.Color = Color3.new(1,1,1)
+		ring.Parent = openButton
+		local ringGradient = Instance.new("UIGradient")
+		ringGradient.Color = ColorSequence.new({
+			ColorSequenceKeypoint.new(0, Color3.fromRGB(255,40,40)),
+			ColorSequenceKeypoint.new(0.33, Color3.fromRGB(60,255,120)),
+			ColorSequenceKeypoint.new(0.66, Color3.fromRGB(60,140,255)),
+			ColorSequenceKeypoint.new(1, Color3.fromRGB(255,40,40)),
+		})
+		ringGradient.Parent = ring
+		task.spawn(function()
+			while openButton.Parent do
+				ringGradient.Rotation = (ringGradient.Rotation + 3) % 360
+				task.wait(0.03)
+			end
+		end)
 		openButton.BackgroundTransparency = 0.2
 		openButton.MainFrame.Size = UDim2.new(0,0,0,0)
 		openButton.MainFrame.Visible = false
+		local portalDrag = {active = false, moved = false}
+		openButton.InputBegan:Connect(function(input)
+			if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+				portalDrag.active = true
+				portalDrag.moved = false
+				portalDrag.start = input.Position
+				portalDrag.origin = openButton.Position
+			end
+		end)
+		service.UserInputService.InputChanged:Connect(function(input)
+			if not portalDrag.active then return end
+			if input.UserInputType ~= Enum.UserInputType.MouseMovement and input.UserInputType ~= Enum.UserInputType.Touch then return end
+			local delta = input.Position - portalDrag.start
+			if not portalDrag.moved and delta.Magnitude < 6 then return end
+			portalDrag.moved = true
+			local o = portalDrag.origin
+			openButton.Position = UDim2.new(o.X.Scale, o.X.Offset + delta.X, o.Y.Scale, o.Y.Offset + delta.Y)
+		end)
+		service.UserInputService.InputEnded:Connect(function(input)
+			if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+				portalDrag.active = false
+			end
+		end)
 		openButton.MouseButton1Click:Connect(function()
+			if portalDrag.moved then
+				portalDrag.moved = false
+				return
+			end
 			Main.SetMainGuiOpen(not Main.MainGuiOpen)
 		end)
 
