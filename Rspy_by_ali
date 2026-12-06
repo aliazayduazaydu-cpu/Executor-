@@ -1,4 +1,4 @@
--- // ALAWI HACKER RSPY v11 - Full Icons_2 Set + Random Symbol Backdrop ($#&@¥€¢£) + Same Panel Layout
+-- // ALAWI HACKER RSPY v12 - Fixed Full Icons + Random Symbol Backdrop ($#&@¥€¢£) + Same Panel Layout
 local Players = game:GetService("Players")
 local UserInputService = game:GetService("UserInputService")
 local RunService = game:GetService("RunService")
@@ -8,11 +8,10 @@ local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local LocalPlayer = Players.LocalPlayer
 local PlayerGui = LocalPlayer:WaitForChild("PlayerGui")
 
-if PlayerGui:FindFirstChild("AlawiHackerRSpyV11") then
-	PlayerGui.AlawiHackerRSpyV11:Destroy()
+if PlayerGui:FindFirstChild("AlawiHackerRSpyV12") then
+	PlayerGui.AlawiHackerRSpyV12:Destroy()
 end
 
--- // مكتبة الأيقونات الكاملة (من ملف Icons_2.txt)
 local Icons = {
 	["accessibility"] = "rbxassetid://10709751939",
 	["activity"] = "rbxassetid://10709752035",
@@ -832,7 +831,7 @@ local Icons = {
 	["xsquare"] = "rbxassetid://10747384217",
 	["zoomin"] = "rbxassetid://10747384552",
 	["zoomout"] = "rbxassetid://10747384679",
-}[span_2](start_span)[span_2](end_span)
+}
 
 local Theme = {
 	BgDeep = Color3.fromRGB(8, 12, 14),
@@ -1094,8 +1093,8 @@ local function flushQueue()
 	task.spawn(function()
 		while #pendingQueue > 0 do
 			local item = table.remove(pendingQueue, 1)
-			if item and _G.__AlawiRegisterRemoteV11 then
-				pcall(_G.__AlawiRegisterRemoteV11, item.remote, item.method, item.args, item.sourceTag)
+			if item and _G.__AlawiRegisterRemoteV12 then
+				pcall(_G.__AlawiRegisterRemoteV12, item.remote, item.method, item.args, item.sourceTag)
 			end
 		end
 		drainingQueue = false
@@ -1103,7 +1102,7 @@ local function flushQueue()
 end
 
 local ScreenGui = Instance.new("ScreenGui")
-ScreenGui.Name = "AlawiHackerRSpyV11"
+ScreenGui.Name = "AlawiHackerRSpyV12"
 ScreenGui.ResetOnSpawn = false
 ScreenGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
 ScreenGui.DisplayOrder = 999999
@@ -1166,10 +1165,12 @@ do
 	local textSize = 15
 	local padArea = 70
 
-	local cw = TextService:GetTextSize("M", textSize, font, Vector2.new(1e5, 1e5)).X
-	local ch = TextService:GetTextSize("M", textSize, font, Vector2.new(1e5, 1e5)).Y
-	if cw <= 0 then cw = 10 end
-	if ch <= 0 then ch = 16 end
+	local cw, ch = 10, 16
+	pcall(function()
+		local measured = TextService:GetTextSize("M", textSize, font, Vector2.new(1e5, 1e5))
+		if measured.X > 0 then cw = measured.X end
+		if measured.Y > 0 then ch = measured.Y end
+	end)
 
 	local gridLbl = Instance.new("TextLabel")
 	gridLbl.Name = "RandomSymbolsGrid"
@@ -1256,7 +1257,7 @@ local TitleLbl = Instance.new("TextLabel")
 TitleLbl.Size = UDim2.new(1, -220, 1, 0)
 TitleLbl.Position = UDim2.new(0, 26, 0, 0)
 TitleLbl.BackgroundTransparency = 1
-TitleLbl.Text = "ALAWI // NET-INTERCEPTOR v11"
+TitleLbl.Text = "ALAWI // NET-INTERCEPTOR v12"
 TitleLbl.TextColor3 = Theme.NeonGreen
 TitleLbl.TextXAlignment = Enum.TextXAlignment.Left
 TitleLbl.Font = Enum.Font.Code
@@ -1723,7 +1724,7 @@ local function registerRemoteCall(remote, method, args, sourceTag)
 	end)
 end
 
-_G.__AlawiRegisterRemoteV11 = registerRemoteCall
+_G.__AlawiRegisterRemoteV12 = registerRemoteCall
 
 AllMapRemotesBtn.MouseButton1Click:Connect(function()
 	task.spawn(function()
