@@ -1,18 +1,10 @@
 --[[
-	ALAWI EMOTE STUDIO — WIND EDITION (FIXED)
+	ALAWI EMOTE STUDIO — WIND EDITION (DEBUG + GUARANTEED SHOW)
 	Developer: مطور علاوي
 ]]
 
-do
-	local env = typeof(getgenv) == "function" and getgenv() or nil
-	if env and env.ALAWI_EMOTE_WIND and typeof(env.ALAWI_EMOTE_WIND.Destroy) == "function" then
-		pcall(env.ALAWI_EMOTE_WIND.Destroy)
-	end
-end
-
 local Players = game:GetService("Players")
 local UserInputService = game:GetService("UserInputService")
-local TweenService = game:GetService("TweenService")
 local HttpService = game:GetService("HttpService")
 local MarketplaceService = game:GetService("MarketplaceService")
 local CoreGui = game:GetService("CoreGui")
@@ -29,43 +21,71 @@ if not Camera then
 	Camera = workspace.CurrentCamera
 end
 
-local ENV = typeof(getgenv) == "function" and getgenv() or nil
 local canFS = typeof(readfile) == "function" and typeof(writefile) == "function"
 local SAVE_FILE = "ALAWI_EMOTE_WIND_save.json"
 local EXTERNAL_FILE = "ALAWI_EMOTES.json"
 
---// ===== MAID =====
-local Maid = {}
-Maid.__index = Maid
-function Maid.new()
-	return setmetatable({ _tasks = {} }, Maid)
-end
-function Maid:Add(t)
-	table.insert(self._tasks, t)
-	return t
-end
-function Maid:Clean()
-	for i = #self._tasks, 1, -1 do
-		local item = self._tasks[i]
-		self._tasks[i] = nil
-		if typeof(item) == "RBXScriptConnection" then
-			pcall(function() item:Disconnect() end)
-		elseif typeof(item) == "Instance" then
-			pcall(function() item:Destroy() end)
-		elseif type(item) == "function" then
-			pcall(item)
-		end
+--// Clean old
+for _, name in ipairs({ "ALAWI_EMOTE_WIND", "ALAWI_EMOTE_STUDIO_V1" }) do
+	if typeof(gethui) == "function" then
+		pcall(function()
+			local old = gethui():FindFirstChild(name)
+			if old then old:Destroy() end
+		end)
+	end
+	pcall(function()
+		local old = CoreGui:FindFirstChild(name)
+		if old then old:Destroy() end
+	end)
+	local pg = LocalPlayer:FindFirstChildOfClass("PlayerGui")
+	if pg then
+		local old = pg:FindFirstChild(name)
+		if old then old:Destroy() end
 	end
 end
 
-local GlobalMaid = Maid.new()
-local PlayMaid = Maid.new()
+--// Pick best GUI target & verify visibility
+local function attachGui(gui)
+	gui.Name = "ALAWI_EMOTE_WIND"
+	gui.ResetOnSpawn = false
+	gui.IgnoreGuiInset = true
+	gui.DisplayOrder = 999999
+	gui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
 
---// ===== ICONS =====
+	if typeof(gethui) == "function" then
+		local ok, h = pcall(gethui)
+		if ok and typeof(h) == "Instance" then
+			gui.Parent = h
+			warn("[ALAWI EMOTE] Mounted on gethui()")
+			return "gethui"
+		end
+	end
+
+	local okCg, cg = pcall(function() return CoreGui end)
+	if okCg and cg then
+		local testOk = pcall(function() gui.Parent = cg end)
+		if testOk and gui.Parent == cg then
+			warn("[ALAWI EMOTE] Mounted on CoreGui")
+			return "CoreGui"
+		end
+	end
+
+	local pg = LocalPlayer:WaitForChild("PlayerGui", 5)
+	if pg then
+		gui.Parent = pg
+		warn("[ALAWI EMOTE] Mounted on PlayerGui")
+		return "PlayerGui"
+	end
+	return "none"
+end
+
+local ScreenGui = Instance.new("ScreenGui")
+local mountTarget = attachGui(ScreenGui)
+
+--// Icons
 local ICON_MAP = {
 	Play = "rbxassetid://10734923549",
 	Stop = "rbxassetid://10734972621",
-	Restart = "rbxassetid://10734933222",
 	Star = "rbxassetid://10734966248",
 	StarFilled = "rbxassetid://10709769406",
 	Info = "rbxassetid://10723415903",
@@ -79,7 +99,6 @@ local ICON_MAP = {
 	Wind = "rbxassetid://10747382750",
 }
 
---// ===== THEMES =====
 local THEMES = {
 	["Wind Obsidian"] = {
 		bg = Color3.fromRGB(13, 14, 20),
@@ -114,28 +133,15 @@ local THEMES = {
 		stroke = Color3.fromRGB(34, 44, 72),
 		gold = Color3.fromRGB(244, 114, 182),
 	},
-	["Wind Rose"] = {
-		bg = Color3.fromRGB(20, 12, 17),
-		sidebar = Color3.fromRGB(27, 16, 23),
-		card = Color3.fromRGB(37, 22, 31),
-		accent = Color3.fromRGB(244, 63, 94),
-		accentSoft = Color3.fromRGB(82, 26, 40),
-		text = Color3.fromRGB(255, 241, 245),
-		sub = Color3.fromRGB(178, 138, 152),
-		stroke = Color3.fromRGB(66, 39, 54),
-		gold = Color3.fromRGB(253, 224, 71),
-	},
 }
-local THEME_ORDER = { "Wind Obsidian", "Wind Emerald", "Wind Cyber", "Wind Rose" }
+local THEME_ORDER = { "Wind Obsidian", "Wind Emerald", "Wind Cyber" }
 
---// ===== CONFIG =====
 local Config = {
 	lang = "ar",
 	theme = "Wind Obsidian",
 	displayMode = "grid",
 	shopOnlyOwned = false,
 	loop = false,
-	speed = 1,
 	floatX = nil,
 	floatY = nil,
 	favorites = {},
@@ -144,19 +150,16 @@ local Config = {
 
 local function saveConfig()
 	if not canFS then return end
-	pcall(function()
-		writefile(SAVE_FILE, HttpService:JSONEncode(Config))
-	end)
+	pcall(function() writefile(SAVE_FILE, HttpService:JSONEncode(Config)) end)
 end
 
 local function loadConfig()
 	if not canFS then return end
 	local ok, raw = pcall(readfile, SAVE_FILE)
-	if not ok or type(raw) ~= "string" then return end
-	local ok2, dec = pcall(HttpService.JSONDecode, HttpService, raw)
-	if ok2 and type(dec) == "table" then
-		for k, v in pairs(dec) do
-			Config[k] = v
+	if ok and type(raw) == "string" then
+		local ok2, dec = pcall(HttpService.JSONDecode, HttpService, raw)
+		if ok2 and type(dec) == "table" then
+			for k, v in pairs(dec) do Config[k] = v end
 		end
 	end
 	if type(Config.favorites) ~= "table" then Config.favorites = {} end
@@ -165,17 +168,16 @@ local function loadConfig()
 end
 loadConfig()
 
---// ===== TEXTS =====
 local I18N = {
 	ar = {
 		title = "ALAWI EMOTE STUDIO",
-		subtitle = "Wind UI · Emotes & Animations",
+		sub = "Wind UI · Emotes & Animations",
 		emotes = "الرقصات",
 		anims = "الأنيميشن",
 		favs = "المفضلة",
 		recent = "الأخيرة",
 		settings = "الإعدادات",
-		searchPlaceholder = "ابحث بالاسم، الفئة أو ID...",
+		search = "ابحث بالاسم، الفئة أو ID...",
 		all = "الكل",
 		play = "تشغيل",
 		stop = "إيقاف",
@@ -192,7 +194,7 @@ local I18N = {
 		playing = "يعمل الآن",
 		stopped = "متوقف",
 		failed = "فشل التشغيل",
-		empty = "لا توجد عناصر حالياً — أضف IDs في السكربت أو ALAWI_EMOTES.json.",
+		empty = "أضف IDs في السكربت أو ALAWI_EMOTES.json لعرض العناصر.",
 		theme = "الثيم",
 		language = "اللغة",
 		layout = "العرض",
@@ -201,22 +203,19 @@ local I18N = {
 		ownedFilter = "المملوك فقط",
 		customId = "تشغيل ID مخصص",
 		invalidId = "ID غير صالح",
-		assetId = "معرف الأصل",
-		category = "الفئة",
-		status = "الحالة",
 		close = "إغلاق",
 		copyId = "نسخ ID",
 		copied = "تم النسخ",
 	},
 	en = {
 		title = "ALAWI EMOTE STUDIO",
-		subtitle = "Wind UI · Emotes & Animations",
+		sub = "Wind UI · Emotes & Animations",
 		emotes = "Emotes",
 		anims = "Animations",
 		favs = "Favorites",
 		recent = "Recent",
 		settings = "Settings",
-		searchPlaceholder = "Search name, category or ID...",
+		search = "Search name, category or ID...",
 		all = "All",
 		play = "Play",
 		stop = "Stop",
@@ -233,7 +232,7 @@ local I18N = {
 		playing = "Playing",
 		stopped = "Stopped",
 		failed = "Failed",
-		empty = "No items yet — add IDs in script or ALAWI_EMOTES.json.",
+		empty = "Add IDs in script or ALAWI_EMOTES.json to show items.",
 		theme = "Theme",
 		language = "Language",
 		layout = "Layout",
@@ -242,9 +241,6 @@ local I18N = {
 		ownedFilter = "Owned Only",
 		customId = "Play Custom ID",
 		invalidId = "Invalid ID",
-		assetId = "Asset ID",
-		category = "Category",
-		status = "Status",
 		close = "Close",
 		copyId = "Copy ID",
 		copied = "Copied",
@@ -256,7 +252,6 @@ local function L(k)
 	return p[k] or I18N.en[k] or k
 end
 
---// ===== DATA =====
 local BUILTIN_EMOTES = {
 	{ id = "e1", name = { ar = "رقصة 1", en = "Dance 1" }, category = "Dance", assetId = "", catalog = true },
 	{ id = "e2", name = { ar = "تحية 1", en = "Wave 1" }, category = "Greetings", assetId = "", catalog = true },
@@ -280,9 +275,7 @@ end
 
 local function locName(v)
 	if type(v) == "table" then
-		local ar = tostring(v.ar or v.en or "")
-		local en = tostring(v.en or v.ar or "")
-		return { ar = ar, en = en }
+		return { ar = tostring(v.ar or v.en or ""), en = tostring(v.en or v.ar or "") }
 	end
 	local s = tostring(v or "")
 	return { ar = s, en = s }
@@ -317,7 +310,6 @@ local function loadLibrary()
 	Items.emote, Items.anim = {}, {}
 	Index = {}
 	local eSrc, aSrc = BUILTIN_EMOTES, BUILTIN_ANIMS
-
 	if canFS then
 		local ok, raw = pcall(readfile, EXTERNAL_FILE)
 		if ok and type(raw) == "string" then
@@ -328,7 +320,6 @@ local function loadLibrary()
 			end
 		end
 	end
-
 	for _, r in ipairs(eSrc) do
 		local it = makeEntry("emote", r)
 		table.insert(Items.emote, it)
@@ -356,42 +347,39 @@ local function checkOwned(item)
 	return nil
 end
 
---// ===== PLAYBACK =====
-local PB = { track = nil, anim = nil, item = nil, busy = false }
-local StatusLbl -- set below
+local PB = { track = nil, anim = nil, item = nil }
+local StatusLbl
 
-local function setStatus(key, extra)
+local function setStatus(k, extra)
 	if StatusLbl then
-		StatusLbl.Text = L(key) .. (extra and (" · " .. extra) or "")
+		StatusLbl.Text = L(k) .. (extra and (" · " .. extra) or "")
 	end
 end
 
 local function stopAnim()
 	if PB.track then
 		pcall(function() PB.track:Stop(0.12) end)
+		pcall(function() PB.track:Destroy() end)
 	end
-	PlayMaid:Clean()
+	if PB.anim then
+		pcall(function() PB.anim:Destroy() end)
+	end
 	PB.track = nil
 	PB.anim = nil
 end
 
 local function pushRecent(item)
 	for i = #Config.recent, 1, -1 do
-		if Config.recent[i] == item.key then
-			table.remove(Config.recent, i)
-		end
+		if Config.recent[i] == item.key then table.remove(Config.recent, i) end
 	end
 	table.insert(Config.recent, 1, item.key)
-	while #Config.recent > 20 do
-		table.remove(Config.recent)
-	end
+	while #Config.recent > 20 do table.remove(Config.recent) end
 	saveConfig()
 end
 
-local notify -- set below
+local notify
 
 local function playItem(item)
-	if PB.busy then return end
 	if not item or not item.assetId then
 		setStatus("noId", item and titleOf(item) or nil)
 		notify(L("noId"))
@@ -402,7 +390,6 @@ local function playItem(item)
 		notify(L("notOwned"))
 		return
 	end
-
 	local char = LocalPlayer.Character
 	local hum = char and char:FindFirstChildOfClass("Humanoid")
 	if not hum then
@@ -410,26 +397,21 @@ local function playItem(item)
 		notify(L("noChar"))
 		return
 	end
-
 	local animator = hum:FindFirstChildOfClass("Animator")
 	if not animator then
 		animator = Instance.new("Animator")
 		animator.Parent = hum
 	end
 
-	PB.busy = true
 	stopAnim()
 	PB.item = item
 	setStatus("loading", titleOf(item))
 
 	local anim = Instance.new("Animation")
 	anim.AnimationId = "rbxassetid://" .. item.assetId
-	local ok, track = pcall(function()
-		return animator:LoadAnimation(anim)
-	end)
+	local ok, track = pcall(function() return animator:LoadAnimation(anim) end)
 	if not ok or not track then
 		anim:Destroy()
-		PB.busy = false
 		setStatus("failed")
 		notify(L("failed"))
 		return
@@ -437,17 +419,8 @@ local function playItem(item)
 
 	PB.anim = anim
 	PB.track = track
-	PlayMaid:Add(anim)
 	track.Priority = Enum.AnimationPriority.Action
 	track.Looped = Config.loop
-	pcall(function() track:AdjustSpeed(Config.speed) end)
-
-	PlayMaid:Add(track.Stopped:Connect(function()
-		if PB.track == track then
-			PB.track = nil
-			setStatus("stopped")
-		end
-	end))
 
 	local t0 = os.clock()
 	while track.Length == 0 and (os.clock() - t0) < 2.5 do
@@ -456,43 +429,16 @@ local function playItem(item)
 
 	if track.Length == 0 then
 		stopAnim()
-		PB.busy = false
 		setStatus("failed")
 		notify(L("failed"))
 		return
 	end
 
 	pcall(function() track:Play(0.1) end)
-	PB.busy = false
 	setStatus("playing", titleOf(item))
 	pushRecent(item)
 	notify(L("playing") .. ": " .. titleOf(item))
 end
-
---// ===== GUI PARENT =====
-local function getGuiParent()
-	if typeof(gethui) == "function" then
-		local ok, h = pcall(gethui)
-		if ok and typeof(h) == "Instance" then return h end
-	end
-	local okC, cg = pcall(function() return CoreGui end)
-	if okC and cg then return cg end
-	return LocalPlayer:WaitForChild("PlayerGui")
-end
-
-local ParentGui = getGuiParent()
-do
-	local old = ParentGui:FindFirstChild("ALAWI_EMOTE_WIND")
-	if old then old:Destroy() end
-end
-
-local ScreenGui = Instance.new("ScreenGui")
-ScreenGui.Name = "ALAWI_EMOTE_WIND"
-ScreenGui.ResetOnSpawn = false
-ScreenGui.IgnoreGuiInset = true
-ScreenGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
-ScreenGui.Parent = ParentGui
-GlobalMaid:Add(ScreenGui)
 
 local Bindings = {}
 local function bind(inst, prop, key)
@@ -528,29 +474,26 @@ local function stroke(p, key, t)
 	return s
 end
 
-local function makeImgIcon(parent, name, sz, colorKey, x, y)
+local function makeIcon(parent, name, sz, colorKey, x, y)
 	local img = Instance.new("ImageLabel")
 	img.BackgroundTransparency = 1
 	img.Position = UDim2.fromOffset(x or 0, y or 0)
 	img.Size = UDim2.fromOffset(sz, sz)
 	img.Image = ICON_MAP[name] or ""
+	img.ZIndex = (parent.ZIndex or 10) + 1
 	img.Parent = parent
 	bind(img, "ImageColor3", colorKey or "text")
 	return img
 end
 
--- Toast
 local curToast
 notify = function(msg)
-	if curToast then
-		pcall(function() curToast:Destroy() end)
-		curToast = nil
-	end
+	if curToast then pcall(function() curToast:Destroy() end) end
 	local f = Instance.new("Frame")
 	f.AnchorPoint = Vector2.new(0.5, 1)
-	f.Position = UDim2.new(0.5, 0, 1, -18)
-	f.Size = UDim2.fromOffset(math.min(340, Camera.ViewportSize.X - 24), 40)
-	f.ZIndex = 80
+	f.Position = UDim2.new(0.5, 0, 1, -16)
+	f.Size = UDim2.fromOffset(math.min(340, Camera.ViewportSize.X - 24), 38)
+	f.ZIndex = 900
 	f.Parent = ScreenGui
 	round(f, 10)
 	stroke(f, "accent", 1.2)
@@ -560,9 +503,10 @@ notify = function(msg)
 	l.BackgroundTransparency = 1
 	l.Size = UDim2.fromScale(1, 1)
 	l.Font = Enum.Font.GothamMedium
-	l.TextSize = 13
+	l.TextSize = 12
 	l.TextTruncate = Enum.TextTruncate.AtEnd
 	l.Text = tostring(msg)
+	l.ZIndex = 901
 	l.Parent = f
 	bind(l, "TextColor3", "text")
 
@@ -575,118 +519,111 @@ notify = function(msg)
 	end)
 end
 
---// ===== WINDOW =====
-local function calcWindowSize()
+local function calcWinSize()
 	local vs = Camera.ViewportSize
-	local w = math.clamp(vs.X - 32, 300, 720)
-	local h = math.clamp(vs.Y - 48, 280, 470)
-	return UDim2.fromOffset(w, h)
+	return UDim2.fromOffset(math.clamp(vs.X - 24, 300, 720), math.clamp(vs.Y - 36, 260, 460))
 end
 
 local MainWindow = Instance.new("Frame")
 MainWindow.Name = "MainWindow"
 MainWindow.AnchorPoint = Vector2.new(0.5, 0.5)
 MainWindow.Position = UDim2.fromScale(0.5, 0.5)
-MainWindow.Size = calcWindowSize()
+MainWindow.Size = calcWinSize()
 MainWindow.ClipsDescendants = true
 MainWindow.Visible = true
-MainWindow.ZIndex = 10
+MainWindow.ZIndex = 100
 MainWindow.Parent = ScreenGui
 round(MainWindow, 16)
 stroke(MainWindow, "stroke", 1.2)
 bind(MainWindow, "BackgroundColor3", "bg")
 
-local isOpen = true
 local function setOpen(v)
-	isOpen = v
 	MainWindow.Visible = v
 end
 
--- TopBar
 local TopBar = Instance.new("Frame")
-TopBar.Size = UDim2.new(1, 0, 0, 48)
+TopBar.Size = UDim2.new(1, 0, 0, 46)
 TopBar.BorderSizePixel = 0
-TopBar.ZIndex = 12
+TopBar.ZIndex = 102
 TopBar.Parent = MainWindow
 bind(TopBar, "BackgroundColor3", "sidebar")
 
-makeImgIcon(TopBar, "Wind", 20, "accent", 14, 14)
+makeIcon(TopBar, "Wind", 18, "accent", 12, 14)
 
 local WinTitle = Instance.new("TextLabel")
 WinTitle.BackgroundTransparency = 1
-WinTitle.Position = UDim2.fromOffset(42, 6)
+WinTitle.Position = UDim2.fromOffset(38, 5)
 WinTitle.Size = UDim2.new(0.65, 0, 0, 20)
 WinTitle.Font = Enum.Font.GothamBold
-WinTitle.TextSize = 15
+WinTitle.TextSize = 14
 WinTitle.TextXAlignment = Enum.TextXAlignment.Left
-WinTitle.Text = L("title")
+WinTitle.Text = L("title") .. " [" .. mountTarget .. "]"
+WinTitle.ZIndex = 103
 WinTitle.Parent = TopBar
 bind(WinTitle, "TextColor3", "text")
 
 local WinSub = Instance.new("TextLabel")
 WinSub.BackgroundTransparency = 1
-WinSub.Position = UDim2.fromOffset(42, 25)
-WinSub.Size = UDim2.new(0.65, 0, 0, 16)
+WinSub.Position = UDim2.fromOffset(38, 24)
+WinSub.Size = UDim2.new(0.65, 0, 0, 15)
 WinSub.Font = Enum.Font.Gotham
 WinSub.TextSize = 11
 WinSub.TextXAlignment = Enum.TextXAlignment.Left
-WinSub.Text = L("subtitle")
+WinSub.Text = L("sub")
+WinSub.ZIndex = 103
 WinSub.Parent = TopBar
 bind(WinSub, "TextColor3", "sub")
 
-local function makeTopBtn(iconName, xOff, fn)
+local function topBtn(ic, xOff, fn)
 	local b = Instance.new("TextButton")
 	b.AnchorPoint = Vector2.new(1, 0.5)
 	b.Position = UDim2.new(1, xOff, 0.5, 0)
-	b.Size = UDim2.fromOffset(30, 30)
+	b.Size = UDim2.fromOffset(28, 28)
 	b.Text = ""
-	b.ZIndex = 13
+	b.ZIndex = 104
 	b.Parent = TopBar
 	round(b, 8)
 	bind(b, "BackgroundColor3", "card")
-	makeImgIcon(b, iconName, 14, "text", 8, 8)
+	makeIcon(b, ic, 14, "text", 7, 7)
 	b.Activated:Connect(fn)
-	return b
 end
 
-makeTopBtn("Minimize", -46, function() setOpen(false) end)
-makeTopBtn("Close", -12, function() setOpen(false) end)
+topBtn("Minimize", -42, function() setOpen(false) end)
+topBtn("Close", -10, function() setOpen(false) end)
 
--- Drag TopBar
 do
 	local dragging = false
-	local startInp, startPos
-	GlobalMaid:Add(TopBar.InputBegan:Connect(function(inp)
+	local p0, f0
+	TopBar.InputBegan:Connect(function(inp)
 		local t = inp.UserInputType
 		if t == Enum.UserInputType.MouseButton1 or t == Enum.UserInputType.Touch then
 			dragging = true
-			startInp = inp.Position
-			startPos = MainWindow.Position
+			p0 = inp.Position
+			f0 = MainWindow.Position
 		end
-	end))
-	GlobalMaid:Add(UserInputService.InputChanged:Connect(function(inp)
+	end)
+	UserInputService.InputChanged:Connect(function(inp)
 		if not dragging then return end
 		local t = inp.UserInputType
 		if t == Enum.UserInputType.MouseMovement or t == Enum.UserInputType.Touch then
-			local d = inp.Position - startInp
-			MainWindow.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + d.X, startPos.Y.Scale, startPos.Y.Offset + d.Y)
+			local d = inp.Position - p0
+			MainWindow.Position = UDim2.new(f0.X.Scale, f0.X.Offset + d.X, f0.Y.Scale, f0.Y.Offset + d.Y)
 		end
-	end))
-	GlobalMaid:Add(UserInputService.InputEnded:Connect(function(inp)
+	end)
+	UserInputService.InputEnded:Connect(function(inp)
 		local t = inp.UserInputType
 		if t == Enum.UserInputType.MouseButton1 or t == Enum.UserInputType.Touch then
 			dragging = false
 		end
-	end))
+	end)
 end
 
--- Sidebar
-local sideW = (Camera.ViewportSize.X < 560) and 126 or 165
+local sideW = (Camera.ViewportSize.X < 560) and 120 or 160
 local SideBar = Instance.new("Frame")
-SideBar.Position = UDim2.fromOffset(0, 48)
-SideBar.Size = UDim2.new(0, sideW, 1, -48)
+SideBar.Position = UDim2.fromOffset(0, 46)
+SideBar.Size = UDim2.new(0, sideW, 1, -46)
 SideBar.BorderSizePixel = 0
-SideBar.ZIndex = 11
+SideBar.ZIndex = 101
 SideBar.Parent = MainWindow
 bind(SideBar, "BackgroundColor3", "sidebar")
 
@@ -696,54 +633,52 @@ sList.SortOrder = Enum.SortOrder.LayoutOrder
 sList.Parent = SideBar
 
 local sPad = Instance.new("UIPadding")
-sPad.PaddingTop = UDim.new(0, 10)
+sPad.PaddingTop = UDim.new(0, 8)
 sPad.PaddingLeft = UDim.new(0, 8)
 sPad.PaddingRight = UDim.new(0, 8)
 sPad.Parent = SideBar
 
--- Content Area
 local Area = Instance.new("Frame")
-Area.Position = UDim2.fromOffset(sideW, 48)
-Area.Size = UDim2.new(1, -sideW, 1, -48)
+Area.Position = UDim2.fromOffset(sideW, 46)
+Area.Size = UDim2.new(1, -sideW, 1, -46)
 Area.BackgroundTransparency = 1
-Area.ZIndex = 11
+Area.ZIndex = 101
 Area.Parent = MainWindow
 
--- Search
-local SearchBoxFrame = Instance.new("Frame")
-SearchBoxFrame.Position = UDim2.fromOffset(10, 8)
-SearchBoxFrame.Size = UDim2.new(1, -20, 0, 36)
-SearchBoxFrame.ZIndex = 12
-SearchBoxFrame.Parent = Area
-round(SearchBoxFrame, 10)
-stroke(SearchBoxFrame, "stroke", 1)
-bind(SearchBoxFrame, "BackgroundColor3", "card")
+local SearchFrame = Instance.new("Frame")
+SearchFrame.Position = UDim2.fromOffset(10, 8)
+SearchFrame.Size = UDim2.new(1, -20, 0, 34)
+SearchFrame.ZIndex = 102
+SearchFrame.Parent = Area
+round(SearchFrame, 10)
+stroke(SearchFrame, "stroke", 1)
+bind(SearchFrame, "BackgroundColor3", "card")
 
-makeImgIcon(SearchBoxFrame, "Search", 15, "sub", 10, 10)
+makeIcon(SearchFrame, "Search", 14, "sub", 10, 10)
 
 local SearchBox = Instance.new("TextBox")
 SearchBox.BackgroundTransparency = 1
-SearchBox.Position = UDim2.fromOffset(32, 0)
-SearchBox.Size = UDim2.new(1, -40, 1, 0)
+SearchBox.Position = UDim2.fromOffset(30, 0)
+SearchBox.Size = UDim2.new(1, -38, 1, 0)
 SearchBox.Font = Enum.Font.Gotham
-SearchBox.TextSize = 13
+SearchBox.TextSize = 12
 SearchBox.ClearTextOnFocus = false
 SearchBox.Text = ""
-SearchBox.PlaceholderText = L("searchPlaceholder")
-SearchBox.Parent = SearchBoxFrame
+SearchBox.PlaceholderText = L("search")
+SearchBox.ZIndex = 103
+SearchBox.Parent = SearchFrame
 bind(SearchBox, "TextColor3", "text")
 bind(SearchBox, "PlaceholderColor3", "sub")
 
--- Category bar
 local CatBar = Instance.new("ScrollingFrame")
-CatBar.Position = UDim2.fromOffset(10, 50)
-CatBar.Size = UDim2.new(1, -20, 0, 28)
+CatBar.Position = UDim2.fromOffset(10, 48)
+CatBar.Size = UDim2.new(1, -20, 0, 26)
 CatBar.BackgroundTransparency = 1
 CatBar.ScrollBarThickness = 0
 CatBar.ScrollingDirection = Enum.ScrollingDirection.X
 CatBar.CanvasSize = UDim2.new(0, 0, 0, 0)
 CatBar.AutomaticCanvasSize = Enum.AutomaticSize.X
-CatBar.ZIndex = 12
+CatBar.ZIndex = 102
 CatBar.Parent = Area
 
 local catList = Instance.new("UIListLayout")
@@ -751,12 +686,11 @@ catList.FillDirection = Enum.FillDirection.Horizontal
 catList.Padding = UDim.new(0, 6)
 catList.Parent = CatBar
 
--- Bottom Dock
 local Dock = Instance.new("Frame")
 Dock.AnchorPoint = Vector2.new(0, 1)
 Dock.Position = UDim2.new(0, 10, 1, -8)
-Dock.Size = UDim2.new(1, -20, 0, 40)
-Dock.ZIndex = 12
+Dock.Size = UDim2.new(1, -20, 0, 38)
+Dock.ZIndex = 102
 Dock.Parent = Area
 round(Dock, 10)
 stroke(Dock, "stroke", 1)
@@ -767,21 +701,22 @@ StatusLbl.BackgroundTransparency = 1
 StatusLbl.Position = UDim2.fromOffset(10, 0)
 StatusLbl.Size = UDim2.new(0.45, -10, 1, 0)
 StatusLbl.Font = Enum.Font.GothamMedium
-StatusLbl.TextSize = 12
+StatusLbl.TextSize = 11
 StatusLbl.TextXAlignment = Enum.TextXAlignment.Left
 StatusLbl.TextTruncate = Enum.TextTruncate.AtEnd
 StatusLbl.Text = L("stopped")
+StatusLbl.ZIndex = 103
 StatusLbl.Parent = Dock
 bind(StatusLbl, "TextColor3", "text")
 
 local LoopBtn = Instance.new("TextButton")
 LoopBtn.AnchorPoint = Vector2.new(1, 0.5)
-LoopBtn.Position = UDim2.new(1, -82, 0.5, 0)
-LoopBtn.Size = UDim2.fromOffset(72, 28)
+LoopBtn.Position = UDim2.new(1, -78, 0.5, 0)
+LoopBtn.Size = UDim2.fromOffset(68, 26)
 LoopBtn.Font = Enum.Font.GothamBold
 LoopBtn.TextSize = 11
-LoopBtn.Text = L("loop")
-LoopBtn.ZIndex = 13
+LoopBtn.Text = L("loop") .. ": " .. (Config.loop and L("on") or L("off"))
+LoopBtn.ZIndex = 103
 LoopBtn.Parent = Dock
 round(LoopBtn, 8)
 bind(LoopBtn, "BackgroundColor3", "sidebar")
@@ -792,16 +727,15 @@ LoopBtn.Activated:Connect(function()
 	LoopBtn.Text = L("loop") .. ": " .. (Config.loop and L("on") or L("off"))
 	saveConfig()
 end)
-LoopBtn.Text = L("loop") .. ": " .. (Config.loop and L("on") or L("off"))
 
 local StopBtn = Instance.new("TextButton")
 StopBtn.AnchorPoint = Vector2.new(1, 0.5)
 StopBtn.Position = UDim2.new(1, -8, 0.5, 0)
-StopBtn.Size = UDim2.fromOffset(68, 28)
+StopBtn.Size = UDim2.fromOffset(64, 26)
 StopBtn.Font = Enum.Font.GothamBold
 StopBtn.TextSize = 11
 StopBtn.Text = L("stop")
-StopBtn.ZIndex = 13
+StopBtn.ZIndex = 103
 StopBtn.Parent = Dock
 round(StopBtn, 8)
 bind(StopBtn, "BackgroundColor3", "accent")
@@ -811,20 +745,19 @@ StopBtn.Activated:Connect(function()
 	setStatus("stopped")
 end)
 
--- Scroll list
 local Scroll = Instance.new("ScrollingFrame")
-Scroll.Position = UDim2.fromOffset(10, 84)
-Scroll.Size = UDim2.new(1, -20, 1, -132)
+Scroll.Position = UDim2.fromOffset(10, 80)
+Scroll.Size = UDim2.new(1, -20, 1, -126)
 Scroll.BackgroundTransparency = 1
 Scroll.ScrollBarThickness = 4
 Scroll.CanvasSize = UDim2.new(0, 0, 0, 0)
 Scroll.AutomaticCanvasSize = Enum.AutomaticSize.Y
-Scroll.ZIndex = 12
+Scroll.ZIndex = 102
 Scroll.Parent = Area
 bind(Scroll, "ScrollBarImageColor3", "accent")
 
 local Grid = Instance.new("UIGridLayout")
-Grid.CellSize = UDim2.fromOffset(150, 174)
+Grid.CellSize = UDim2.fromOffset(146, 168)
 Grid.CellPadding = UDim2.fromOffset(8, 8)
 Grid.SortOrder = Enum.SortOrder.LayoutOrder
 Grid.Parent = Scroll
@@ -835,129 +768,17 @@ List.SortOrder = Enum.SortOrder.LayoutOrder
 List.Enabled = false
 List.Parent = Scroll
 
---// ===== MODAL =====
-local function showDetails(item)
-	local bg = Instance.new("TextButton")
-	bg.Size = UDim2.fromScale(1, 1)
-	bg.BackgroundColor3 = Color3.new(0, 0, 0)
-	bg.BackgroundTransparency = 0.5
-	bg.Text = ""
-	bg.AutoButtonColor = false
-	bg.ZIndex = 50
-	bg.Parent = ScreenGui
-
-	local box = Instance.new("Frame")
-	box.AnchorPoint = Vector2.new(0.5, 0.5)
-	box.Position = UDim2.fromScale(0.5, 0.5)
-	box.Size = UDim2.fromOffset(math.min(340, Camera.ViewportSize.X - 24), 260)
-	box.ZIndex = 51
-	box.Parent = ScreenGui
-	round(box, 14)
-	stroke(box, "accent", 1.2)
-	bind(box, "BackgroundColor3", "card")
-
-	local function closeModal()
-		bg:Destroy()
-		box:Destroy()
-	end
-	bg.Activated:Connect(closeModal)
-
-	local tLbl = Instance.new("TextLabel")
-	tLbl.BackgroundTransparency = 1
-	tLbl.Position = UDim2.fromOffset(14, 14)
-	tLbl.Size = UDim2.new(1, -28, 0, 24)
-	tLbl.Font = Enum.Font.GothamBold
-	tLbl.TextSize = 16
-	tLbl.TextXAlignment = Enum.TextXAlignment.Left
-	tLbl.Text = titleOf(item)
-	tLbl.ZIndex = 52
-	tLbl.Parent = box
-	bind(tLbl, "TextColor3", "text")
-
-	local ownState = item.assetId and checkOwned(item) or nil
-	local ownStr = not item.assetId and L("noId") or (ownState == true and L("owned") or (ownState == false and L("notOwned") or L("unverified")))
-
-	local infoLbl = Instance.new("TextLabel")
-	infoLbl.BackgroundTransparency = 1
-	infoLbl.Position = UDim2.fromOffset(14, 44)
-	infoLbl.Size = UDim2.new(1, -28, 0, 74)
-	infoLbl.Font = Enum.Font.Gotham
-	infoLbl.TextSize = 12
-	infoLbl.TextWrapped = true
-	infoLbl.TextXAlignment = Enum.TextXAlignment.Left
-	infoLbl.Text = ("%s: %s\n%s: %s\n%s: %s"):format(
-		L("category"), item.cat,
-		L("assetId"), item.assetId or L("noId"),
-		L("status"), ownStr
-	)
-	infoLbl.ZIndex = 52
-	infoLbl.Parent = box
-	bind(infoLbl, "TextColor3", "sub")
-
-	local playB = Instance.new("TextButton")
-	playB.Position = UDim2.fromOffset(14, 136)
-	playB.Size = UDim2.new(0.5, -18, 0, 36)
-	playB.Font = Enum.Font.GothamBold
-	playB.TextSize = 13
-	playB.Text = L("play")
-	playB.ZIndex = 52
-	playB.Parent = box
-	round(playB, 8)
-	bind(playB, "BackgroundColor3", "accent")
-	bind(playB, "TextColor3", "text")
-	playB.Activated:Connect(function() playItem(item) end)
-
-	local copyB = Instance.new("TextButton")
-	copyB.Position = UDim2.new(0.5, 4, 0, 136)
-	copyB.Size = UDim2.new(0.5, -18, 0, 36)
-	copyB.Font = Enum.Font.GothamBold
-	copyB.TextSize = 13
-	copyB.Text = L("copyId")
-	copyB.ZIndex = 52
-	copyB.Parent = box
-	round(copyB, 8)
-	bind(copyB, "BackgroundColor3", "sidebar")
-	bind(copyB, "TextColor3", "text")
-	copyB.Activated:Connect(function()
-		if item.assetId and typeof(setclipboard) == "function" then
-			pcall(setclipboard, item.assetId)
-			notify(L("copied"))
-		else
-			notify(item.assetId or L("noId"))
-		end
-	end)
-
-	local closeB = Instance.new("TextButton")
-	closeB.AnchorPoint = Vector2.new(0.5, 1)
-	closeB.Position = UDim2.new(0.5, 0, 1, -14)
-	closeB.Size = UDim2.new(1, -28, 0, 36)
-	closeB.Font = Enum.Font.GothamBold
-	closeB.TextSize = 13
-	closeB.Text = L("close")
-	closeB.ZIndex = 52
-	closeB.Parent = box
-	round(closeB, 8)
-	bind(closeB, "BackgroundColor3", "sidebar")
-	bind(closeB, "TextColor3", "text")
-	closeB.Activated:Connect(closeModal)
-end
-
---// ===== RENDER =====
 local State = { tab = "emotes", cat = "all", query = "", seq = 0 }
 
 local function clearItems()
 	for _, c in ipairs(Scroll:GetChildren()) do
-		if not c:IsA("UILayout") and not c:IsA("UIPadding") then
-			c:Destroy()
-		end
+		if not c:IsA("UILayout") and not c:IsA("UIPadding") then c:Destroy() end
 	end
 end
 
 local function clearChips()
 	for _, c in ipairs(CatBar:GetChildren()) do
-		if not c:IsA("UILayout") then
-			c:Destroy()
-		end
+		if not c:IsA("UILayout") then c:Destroy() end
 	end
 end
 
@@ -971,16 +792,13 @@ local function getList()
 		if q ~= "" and not string.find(it.search, q, 1, true) then return end
 		table.insert(out, it)
 	end
-
 	if State.tab == "emotes" then
 		for _, it in ipairs(Items.emote) do add(it) end
 	elseif State.tab == "anims" then
 		for _, it in ipairs(Items.anim) do add(it) end
 	elseif State.tab == "favs" then
 		for _, arr in ipairs({ Items.emote, Items.anim }) do
-			for _, it in ipairs(arr) do
-				if Config.favorites[it.key] then add(it) end
-			end
+			for _, it in ipairs(arr) do if Config.favorites[it.key] then add(it) end end
 		end
 	elseif State.tab == "recent" then
 		for _, k in ipairs(Config.recent) do add(Index[k]) end
@@ -992,8 +810,8 @@ local function makeCard(item, order)
 	local isGrid = (Config.displayMode == "grid")
 	local f = Instance.new("Frame")
 	f.LayoutOrder = order
-	f.Size = isGrid and UDim2.fromOffset(150, 174) or UDim2.new(1, -6, 0, 58)
-	f.ZIndex = 13
+	f.Size = isGrid and UDim2.fromOffset(146, 168) or UDim2.new(1, -6, 0, 56)
+	f.ZIndex = 103
 	f.Parent = Scroll
 	round(f, 12)
 	stroke(f, "stroke", 1)
@@ -1001,9 +819,9 @@ local function makeCard(item, order)
 
 	local thBox = Instance.new("Frame")
 	thBox.Position = UDim2.fromOffset(8, 8)
-	thBox.Size = isGrid and UDim2.new(1, -16, 0, 82) or UDim2.fromOffset(42, 42)
+	thBox.Size = isGrid and UDim2.new(1, -16, 0, 78) or UDim2.fromOffset(40, 40)
 	thBox.ClipsDescendants = true
-	thBox.ZIndex = 14
+	thBox.ZIndex = 104
 	thBox.Parent = f
 	round(thBox, 8)
 	bind(thBox, "BackgroundColor3", "bg")
@@ -1014,7 +832,7 @@ local function makeCard(item, order)
 		img.Size = UDim2.fromScale(1, 1)
 		img.Image = item.thumb
 		img.ScaleType = Enum.ScaleType.Crop
-		img.ZIndex = 15
+		img.ZIndex = 105
 		img.Parent = thBox
 		round(img, 8)
 	else
@@ -1024,63 +842,60 @@ local function makeCard(item, order)
 		nt.Font = Enum.Font.Gotham
 		nt.TextSize = 11
 		nt.Text = L("noThumb")
-		nt.ZIndex = 15
+		nt.ZIndex = 105
 		nt.Parent = thBox
 		bind(nt, "TextColor3", "sub")
 	end
 
 	local nLbl = Instance.new("TextLabel")
 	nLbl.BackgroundTransparency = 1
-	nLbl.Position = isGrid and UDim2.fromOffset(10, 96) or UDim2.fromOffset(58, 9)
-	nLbl.Size = isGrid and UDim2.new(1, -20, 0, 18) or UDim2.new(1, -160, 0, 18)
+	nLbl.Position = isGrid and UDim2.fromOffset(10, 92) or UDim2.fromOffset(56, 8)
+	nLbl.Size = isGrid and UDim2.new(1, -20, 0, 18) or UDim2.new(1, -150, 0, 18)
 	nLbl.Font = Enum.Font.GothamBold
-	nLbl.TextSize = 13
+	nLbl.TextSize = 12
 	nLbl.TextXAlignment = Enum.TextXAlignment.Left
 	nLbl.TextTruncate = Enum.TextTruncate.AtEnd
 	nLbl.Text = titleOf(item)
-	nLbl.ZIndex = 14
+	nLbl.ZIndex = 104
 	nLbl.Parent = f
 	bind(nLbl, "TextColor3", "text")
 
 	local mLbl = Instance.new("TextLabel")
 	mLbl.BackgroundTransparency = 1
-	mLbl.Position = isGrid and UDim2.fromOffset(10, 114) or UDim2.fromOffset(58, 28)
-	mLbl.Size = isGrid and UDim2.new(1, -20, 0, 16) or UDim2.new(1, -160, 0, 16)
+	mLbl.Position = isGrid and UDim2.fromOffset(10, 110) or UDim2.fromOffset(56, 27)
+	mLbl.Size = isGrid and UDim2.new(1, -20, 0, 15) or UDim2.new(1, -150, 0, 15)
 	mLbl.Font = Enum.Font.Gotham
-	mLbl.TextSize = 11
+	mLbl.TextSize = 10
 	mLbl.TextXAlignment = Enum.TextXAlignment.Left
 	mLbl.TextTruncate = Enum.TextTruncate.AtEnd
 	mLbl.Text = item.cat .. (item.assetId and (" #" .. item.assetId) or (" · " .. L("noId")))
-	mLbl.ZIndex = 14
+	mLbl.ZIndex = 104
 	mLbl.Parent = f
 	bind(mLbl, "TextColor3", "sub")
 
 	local pBtn = Instance.new("TextButton")
-	pBtn.Position = isGrid and UDim2.fromOffset(8, 136) or UDim2.new(1, -96, 0.5, -14)
-	pBtn.Size = isGrid and UDim2.new(1, -66, 0, 30) or UDim2.fromOffset(32, 28)
+	pBtn.Position = isGrid and UDim2.fromOffset(8, 130) or UDim2.new(1, -66, 0.5, -13)
+	pBtn.Size = isGrid and UDim2.new(1, -44, 0, 28) or UDim2.fromOffset(58, 26)
 	pBtn.Font = Enum.Font.GothamBold
-	pBtn.TextSize = 12
-	pBtn.Text = isGrid and L("play") or ""
-	pBtn.ZIndex = 15
+	pBtn.TextSize = 11
+	pBtn.Text = L("play")
+	pBtn.ZIndex = 105
 	pBtn.Parent = f
 	round(pBtn, 8)
 	bind(pBtn, "BackgroundColor3", "accent")
 	bind(pBtn, "TextColor3", "text")
-	if not isGrid then
-		makeImgIcon(pBtn, "Play", 14, "text", 9, 7)
-	end
 	pBtn.Activated:Connect(function() playItem(item) end)
 
 	local fBtn = Instance.new("TextButton")
-	fBtn.Position = isGrid and UDim2.new(1, -54, 0, 136) or UDim2.new(1, -60, 0.5, -14)
-	fBtn.Size = UDim2.fromOffset(24, isGrid and 30 or 28)
+	fBtn.Position = isGrid and UDim2.new(1, -30, 0, 130) or UDim2.new(1, -32, 0.5, -13)
+	fBtn.Size = UDim2.fromOffset(22, isGrid and 28 or 26)
 	fBtn.Text = ""
-	fBtn.ZIndex = 15
+	fBtn.ZIndex = 105
 	fBtn.Parent = f
 	round(fBtn, 8)
 	bind(fBtn, "BackgroundColor3", "sidebar")
 
-	local fIcon = makeImgIcon(fBtn, Config.favorites[item.key] and "StarFilled" or "Star", 13, Config.favorites[item.key] and "gold" or "sub", 5, isGrid and 8 or 7)
+	local fIcon = makeIcon(fBtn, Config.favorites[item.key] and "StarFilled" or "Star", 12, Config.favorites[item.key] and "gold" or "sub", 5, isGrid and 8 or 7)
 	fBtn.Activated:Connect(function()
 		if Config.favorites[item.key] then
 			Config.favorites[item.key] = nil
@@ -1094,24 +909,13 @@ local function makeCard(item, order)
 		refreshColors()
 		saveConfig()
 	end)
-
-	local iBtn = Instance.new("TextButton")
-	iBtn.Position = isGrid and UDim2.new(1, -26, 0, 136) or UDim2.new(1, -32, 0.5, -14)
-	iBtn.Size = UDim2.fromOffset(24, isGrid and 30 or 28)
-	iBtn.Text = ""
-	iBtn.ZIndex = 15
-	iBtn.Parent = f
-	round(iBtn, 8)
-	bind(iBtn, "BackgroundColor3", "sidebar")
-	makeImgIcon(iBtn, "Info", 13, "sub", 5, isGrid and 8 or 7)
-	iBtn.Activated:Connect(function() showDetails(item) end)
 end
 
 local function buildSettings(parent)
-	local function addOpt(titleKey, btnText, onClick)
+	local function addOpt(titleKey, btnText, fn)
 		local r = Instance.new("Frame")
-		r.Size = UDim2.new(1, -6, 0, 40)
-		r.ZIndex = 13
+		r.Size = UDim2.new(1, -6, 0, 38)
+		r.ZIndex = 103
 		r.Parent = parent
 		round(r, 10)
 		stroke(r, "stroke", 1)
@@ -1122,26 +926,26 @@ local function buildSettings(parent)
 		l.Position = UDim2.fromOffset(10, 0)
 		l.Size = UDim2.new(0.5, -10, 1, 0)
 		l.Font = Enum.Font.GothamMedium
-		l.TextSize = 13
+		l.TextSize = 12
 		l.TextXAlignment = Enum.TextXAlignment.Left
 		l.Text = L(titleKey)
-		l.ZIndex = 14
+		l.ZIndex = 104
 		l.Parent = r
 		bind(l, "TextColor3", "text")
 
 		local b = Instance.new("TextButton")
 		b.AnchorPoint = Vector2.new(1, 0.5)
 		b.Position = UDim2.new(1, -8, 0.5, 0)
-		b.Size = UDim2.fromOffset(125, 28)
+		b.Size = UDim2.fromOffset(120, 26)
 		b.Font = Enum.Font.GothamBold
 		b.TextSize = 11
 		b.Text = btnText
-		b.ZIndex = 14
+		b.ZIndex = 104
 		b.Parent = r
 		round(b, 8)
 		bind(b, "BackgroundColor3", "accent")
 		bind(b, "TextColor3", "text")
-		b.Activated:Connect(function() onClick(b) end)
+		b.Activated:Connect(function() fn(b) end)
 	end
 
 	addOpt("theme", Config.theme, function(b)
@@ -1155,9 +959,9 @@ local function buildSettings(parent)
 	addOpt("language", Config.lang == "ar" and "العربية" or "English", function(b)
 		Config.lang = Config.lang == "ar" and "en" or "ar"
 		b.Text = Config.lang == "ar" and "العربية" or "English"
-		WinTitle.Text = L("title")
-		WinSub.Text = L("subtitle")
-		SearchBox.PlaceholderText = L("searchPlaceholder")
+		WinTitle.Text = L("title") .. " [" .. mountTarget .. "]"
+		WinSub.Text = L("sub")
+		SearchBox.PlaceholderText = L("search")
 		StopBtn.Text = L("stop")
 		LoopBtn.Text = L("loop") .. ": " .. (Config.loop and L("on") or L("off"))
 		saveConfig()
@@ -1178,10 +982,9 @@ local function buildSettings(parent)
 		renderView()
 	end)
 
-	-- Custom ID row
 	local cRow = Instance.new("Frame")
-	cRow.Size = UDim2.new(1, -6, 0, 40)
-	cRow.ZIndex = 13
+	cRow.Size = UDim2.new(1, -6, 0, 38)
+	cRow.ZIndex = 103
 	cRow.Parent = parent
 	round(cRow, 10)
 	stroke(cRow, "stroke", 1)
@@ -1189,12 +992,12 @@ local function buildSettings(parent)
 
 	local idIn = Instance.new("TextBox")
 	idIn.Position = UDim2.fromOffset(8, 6)
-	idIn.Size = UDim2.new(1, -86, 0, 28)
+	idIn.Size = UDim2.new(1, -82, 0, 26)
 	idIn.Font = Enum.Font.Gotham
 	idIn.TextSize = 12
 	idIn.PlaceholderText = L("customId") .. "..."
 	idIn.Text = ""
-	idIn.ZIndex = 14
+	idIn.ZIndex = 104
 	idIn.Parent = cRow
 	round(idIn, 8)
 	bind(idIn, "BackgroundColor3", "sidebar")
@@ -1204,11 +1007,11 @@ local function buildSettings(parent)
 	local idGo = Instance.new("TextButton")
 	idGo.AnchorPoint = Vector2.new(1, 0.5)
 	idGo.Position = UDim2.new(1, -8, 0.5, 0)
-	idGo.Size = UDim2.fromOffset(68, 28)
+	idGo.Size = UDim2.fromOffset(64, 26)
 	idGo.Font = Enum.Font.GothamBold
-	idGo.TextSize = 12
+	idGo.TextSize = 11
 	idGo.Text = L("play")
-	idGo.ZIndex = 14
+	idGo.ZIndex = 104
 	idGo.Parent = cRow
 	round(idGo, 8)
 	bind(idGo, "BackgroundColor3", "accent")
@@ -1233,28 +1036,22 @@ local function buildChips()
 	clearChips()
 	local show = (State.tab == "emotes" or State.tab == "anims" or State.tab == "favs")
 	CatBar.Visible = show
-	if not show then
-		Scroll.Position = UDim2.fromOffset(10, 52)
-		Scroll.Size = UDim2.new(1, -20, 1, -100)
-		return
-	end
-	Scroll.Position = UDim2.fromOffset(10, 84)
-	Scroll.Size = UDim2.new(1, -20, 1, -132)
+	Scroll.Position = show and UDim2.fromOffset(10, 80) or UDim2.fromOffset(10, 50)
+	Scroll.Size = show and UDim2.new(1, -20, 1, -126) or UDim2.new(1, -20, 1, -96)
+	if not show then return end
 
 	local arr = { { id = "all", txt = L("all") } }
-	for _, c in ipairs(CATS) do
-		table.insert(arr, { id = c, txt = c })
-	end
+	for _, c in ipairs(CATS) do table.insert(arr, { id = c, txt = c }) end
 
 	for i, item in ipairs(arr) do
 		local act = (State.cat == item.id)
 		local b = Instance.new("TextButton")
 		b.LayoutOrder = i
-		b.Size = UDim2.fromOffset(math.max(54, #item.txt * 8 + 16), 24)
+		b.Size = UDim2.fromOffset(math.max(52, #item.txt * 8 + 16), 24)
 		b.Font = Enum.Font.GothamMedium
 		b.TextSize = 11
 		b.Text = item.txt
-		b.ZIndex = 13
+		b.ZIndex = 103
 		b.Parent = CatBar
 		round(b, 12)
 		bind(b, "BackgroundColor3", act and "accent" or "card")
@@ -1292,7 +1089,7 @@ function renderView()
 		emp.TextSize = 12
 		emp.TextWrapped = true
 		emp.Text = L("empty")
-		emp.ZIndex = 13
+		emp.ZIndex = 103
 		emp.Parent = Scroll
 		bind(emp, "TextColor3", "sub")
 		return
@@ -1307,7 +1104,6 @@ function renderView()
 	end)
 end
 
---// ===== TABS =====
 local TAB_DEFS = {
 	{ id = "emotes", icon = "Emote" },
 	{ id = "anims", icon = "Animation" },
@@ -1320,25 +1116,23 @@ local TabBtns = {}
 local function paintTabs()
 	local th = THEMES[Config.theme] or THEMES["Wind Obsidian"]
 	for id, b in pairs(TabBtns) do
-		local sel = (State.tab == id)
-		b.BackgroundColor3 = sel and th.accentSoft or th.sidebar
+		b.BackgroundColor3 = (State.tab == id) and th.accentSoft or th.sidebar
 	end
 end
 
 for idx, def in ipairs(TAB_DEFS) do
 	local b = Instance.new("TextButton")
 	b.LayoutOrder = idx
-	b.Size = UDim2.new(1, 0, 0, 34)
+	b.Size = UDim2.new(1, 0, 0, 32)
 	b.Font = Enum.Font.GothamMedium
 	b.TextSize = 12
 	b.TextXAlignment = Enum.TextXAlignment.Left
 	b.Text = "      " .. L(def.id)
-	b.ZIndex = 12
+	b.ZIndex = 102
 	b.Parent = SideBar
 	round(b, 8)
 	bind(b, "TextColor3", "text")
-	makeImgIcon(b, def.icon, 14, "accent", 8, 10)
-
+	makeIcon(b, def.icon, 14, "accent", 8, 9)
 	TabBtns[def.id] = b
 	b.Activated:Connect(function()
 		State.tab = def.id
@@ -1353,49 +1147,47 @@ SearchBox:GetPropertyChangedSignal("Text"):Connect(function()
 	renderView()
 end)
 
---// ===== FLOATING BUTTON =====
 local Float = Instance.new("TextButton")
 Float.Name = "FloatBtn"
-Float.Size = UDim2.fromOffset(50, 50)
+Float.Size = UDim2.fromOffset(48, 48)
 Float.Position = UDim2.fromOffset(
-	Config.floatX or math.max(12, Camera.ViewportSize.X - 68),
-	Config.floatY or math.floor(Camera.ViewportSize.Y * 0.5)
+	Config.floatX or math.max(12, Camera.ViewportSize.X - 64),
+	Config.floatY or math.floor(Camera.ViewportSize.Y * 0.45)
 )
 Float.Text = ""
 Float.AutoButtonColor = false
-Float.ZIndex = 30
+Float.ZIndex = 500
 Float.Parent = ScreenGui
-round(Float, 25)
+round(Float, 24)
 stroke(Float, "accent", 1.5)
 bind(Float, "BackgroundColor3", "card")
-makeImgIcon(Float, "Emote", 20, "accent", 15, 15)
+makeIcon(Float, "Emote", 20, "accent", 14, 14)
 
 do
-	local drag = false
-	local moved = false
+	local drag, moved = false, false
 	local p0, f0
-	GlobalMaid:Add(Float.InputBegan:Connect(function(inp)
+	Float.InputBegan:Connect(function(inp)
 		local t = inp.UserInputType
 		if t == Enum.UserInputType.MouseButton1 or t == Enum.UserInputType.Touch then
-			drag = true
-			moved = false
+			drag, moved = true, false
 			p0 = inp.Position
 			f0 = Float.AbsolutePosition
 		end
-	end))
-	GlobalMaid:Add(UserInputService.InputChanged:Connect(function(inp)
+	end)
+	UserInputService.InputChanged:Connect(function(inp)
 		if not drag then return end
 		local t = inp.UserInputType
 		if t == Enum.UserInputType.MouseMovement or t == Enum.UserInputType.Touch then
 			local d = inp.Position - p0
 			if d.Magnitude > 6 then moved = true end
 			local vs = Camera.ViewportSize
-			local nx = math.clamp(f0.X + d.X, 0, math.max(0, vs.X - Float.AbsoluteSize.X))
-			local ny = math.clamp(f0.Y + d.Y, 0, math.max(0, vs.Y - Float.AbsoluteSize.Y))
-			Float.Position = UDim2.fromOffset(nx, ny)
+			Float.Position = UDim2.fromOffset(
+				math.clamp(f0.X + d.X, 0, math.max(0, vs.X - Float.AbsoluteSize.X)),
+				math.clamp(f0.Y + d.Y, 0, math.max(0, vs.Y - Float.AbsoluteSize.Y))
+			)
 		end
-	end))
-	GlobalMaid:Add(UserInputService.InputEnded:Connect(function(inp)
+	end)
+	UserInputService.InputEnded:Connect(function(inp)
 		local t = inp.UserInputType
 		if t == Enum.UserInputType.MouseButton1 or t == Enum.UserInputType.Touch then
 			if drag then
@@ -1405,38 +1197,14 @@ do
 					Config.floatY = math.floor(Float.AbsolutePosition.Y)
 					saveConfig()
 				else
-					setOpen(not isOpen)
+					setOpen(not MainWindow.Visible)
 				end
 			end
 		end
-	end))
-end
-
-GlobalMaid:Add(Camera:GetPropertyChangedSignal("ViewportSize"):Connect(function()
-	MainWindow.Size = calcWindowSize()
-end))
-
-GlobalMaid:Add(LocalPlayer.CharacterAdded:Connect(function()
-	stopAnim()
-	setStatus("stopped")
-end))
-
-local function cleanupAll()
-	stopAnim()
-	PlayMaid:Clean()
-	GlobalMaid:Clean()
-	if ENV then ENV.ALAWI_EMOTE_WIND = nil end
-end
-
-if ENV then
-	ENV.ALAWI_EMOTE_WIND = {
-		Destroy = cleanupAll,
-		Open = function() setOpen(true) end,
-		Toggle = function() setOpen(not isOpen) end,
-	}
+	end)
 end
 
 loadLibrary()
 refreshColors()
 renderView()
-notify("ALAWI EMOTE STUDIO · Ready")
+notify("ALAWI EMOTE STUDIO [" .. mountTarget .. "]")
