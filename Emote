@@ -1,5 +1,5 @@
 --[[
-	ALAWI EMOTE STUDIO — WIND EDITION (DEBUG + GUARANTEED SHOW)
+	ALAWI EMOTE STUDIO — WIND EDITION (COMPLETE FIXED)
 	Developer: مطور علاوي
 ]]
 
@@ -25,7 +25,7 @@ local canFS = typeof(readfile) == "function" and typeof(writefile) == "function"
 local SAVE_FILE = "ALAWI_EMOTE_WIND_save.json"
 local EXTERNAL_FILE = "ALAWI_EMOTES.json"
 
---// Clean old
+--// Clean old instances
 for _, name in ipairs({ "ALAWI_EMOTE_WIND", "ALAWI_EMOTE_STUDIO_V1" }) do
 	if typeof(gethui) == "function" then
 		pcall(function()
@@ -44,7 +44,6 @@ for _, name in ipairs({ "ALAWI_EMOTE_WIND", "ALAWI_EMOTE_STUDIO_V1" }) do
 	end
 end
 
---// Pick best GUI target & verify visibility
 local function attachGui(gui)
 	gui.Name = "ALAWI_EMOTE_WIND"
 	gui.ResetOnSpawn = false
@@ -56,7 +55,6 @@ local function attachGui(gui)
 		local ok, h = pcall(gethui)
 		if ok and typeof(h) == "Instance" then
 			gui.Parent = h
-			warn("[ALAWI EMOTE] Mounted on gethui()")
 			return "gethui"
 		end
 	end
@@ -65,7 +63,6 @@ local function attachGui(gui)
 	if okCg and cg then
 		local testOk = pcall(function() gui.Parent = cg end)
 		if testOk and gui.Parent == cg then
-			warn("[ALAWI EMOTE] Mounted on CoreGui")
 			return "CoreGui"
 		end
 	end
@@ -73,7 +70,6 @@ local function attachGui(gui)
 	local pg = LocalPlayer:WaitForChild("PlayerGui", 5)
 	if pg then
 		gui.Parent = pg
-		warn("[ALAWI EMOTE] Mounted on PlayerGui")
 		return "PlayerGui"
 	end
 	return "none"
@@ -91,14 +87,17 @@ local ICON_MAP = {
 	Info = "rbxassetid://10723415903",
 	Close = "rbxassetid://10747384394",
 	Minimize = "rbxassetid://10734895698",
+	Menu = "rbxassetid://10734887784",
 	Emote = "rbxassetid://10734964441",
 	Animation = "rbxassetid://10747376565",
 	History = "rbxassetid://10723407335",
 	Settings = "rbxassetid://10734950309",
 	Search = "rbxassetid://10734943674",
 	Wind = "rbxassetid://10747382750",
+	Shop = "rbxassetid://10734952273",
 }
 
+--// Wind UI Themes
 local THEMES = {
 	["Wind Obsidian"] = {
 		bg = Color3.fromRGB(13, 14, 20),
@@ -136,12 +135,14 @@ local THEMES = {
 }
 local THEME_ORDER = { "Wind Obsidian", "Wind Emerald", "Wind Cyber" }
 
+--// Config
 local Config = {
 	lang = "ar",
 	theme = "Wind Obsidian",
 	displayMode = "grid",
 	shopOnlyOwned = false,
 	loop = false,
+	sidebarHidden = false,
 	floatX = nil,
 	floatY = nil,
 	favorites = {},
@@ -156,11 +157,10 @@ end
 local function loadConfig()
 	if not canFS then return end
 	local ok, raw = pcall(readfile, SAVE_FILE)
-	if ok and type(raw) == "string" then
-		local ok2, dec = pcall(HttpService.JSONDecode, HttpService, raw)
-		if ok2 and type(dec) == "table" then
-			for k, v in pairs(dec) do Config[k] = v end
-		end
+	if not ok or type(raw) ~= "string" then return end
+	local ok2, dec = pcall(HttpService.JSONDecode, HttpService, raw)
+	if ok2 and type(dec) == "table" then
+		for k, v in pairs(dec) do Config[k] = v end
 	end
 	if type(Config.favorites) ~= "table" then Config.favorites = {} end
 	if type(Config.recent) ~= "table" then Config.recent = {} end
@@ -168,6 +168,7 @@ local function loadConfig()
 end
 loadConfig()
 
+--// Localization
 local I18N = {
 	ar = {
 		title = "ALAWI EMOTE STUDIO",
@@ -188,13 +189,12 @@ local I18N = {
 		notOwned = "غير مملوك",
 		unverified = "غير مفحوص",
 		noId = "بدون ID",
-		noThumb = "لا صورة",
 		noChar = "الشخصية غير جاهزة",
 		loading = "جارٍ التحميل...",
 		playing = "يعمل الآن",
 		stopped = "متوقف",
 		failed = "فشل التشغيل",
-		empty = "أضف IDs في السكربت أو ALAWI_EMOTES.json لعرض العناصر.",
+		empty = "لا توجد نتائج مطابقة للبحث أو الفلتر.",
 		theme = "الثيم",
 		language = "اللغة",
 		layout = "العرض",
@@ -203,6 +203,9 @@ local I18N = {
 		ownedFilter = "المملوك فقط",
 		customId = "تشغيل ID مخصص",
 		invalidId = "ID غير صالح",
+		assetId = "معرف الأصل",
+		category = "الفئة",
+		status = "الحالة",
 		close = "إغلاق",
 		copyId = "نسخ ID",
 		copied = "تم النسخ",
@@ -226,13 +229,12 @@ local I18N = {
 		notOwned = "Not Owned",
 		unverified = "Unchecked",
 		noId = "No ID",
-		noThumb = "No Preview",
 		noChar = "No Character",
 		loading = "Loading...",
 		playing = "Playing",
 		stopped = "Stopped",
 		failed = "Failed",
-		empty = "Add IDs in script or ALAWI_EMOTES.json to show items.",
+		empty = "No matching items found.",
 		theme = "Theme",
 		language = "Language",
 		layout = "Layout",
@@ -241,6 +243,9 @@ local I18N = {
 		ownedFilter = "Owned Only",
 		customId = "Play Custom ID",
 		invalidId = "Invalid ID",
+		assetId = "Asset ID",
+		category = "Category",
+		status = "Status",
 		close = "Close",
 		copyId = "Copy ID",
 		copied = "Copied",
@@ -252,14 +257,25 @@ local function L(k)
 	return p[k] or I18N.en[k] or k
 end
 
+--// Default Roblox Emotes & Animations (verified Roblox animation/emote asset IDs)
 local BUILTIN_EMOTES = {
-	{ id = "e1", name = { ar = "رقصة 1", en = "Dance 1" }, category = "Dance", assetId = "", catalog = true },
-	{ id = "e2", name = { ar = "تحية 1", en = "Wave 1" }, category = "Greetings", assetId = "", catalog = true },
+	{ id = "e_wave", name = { ar = "تلويح (Wave)", en = "Wave" }, category = "Greetings", assetId = "128777973", catalog = true },
+	{ id = "e_point", name = { ar = "إشارة (Point)", en = "Point" }, category = "Actions", assetId = "128853357", catalog = true },
+	{ id = "e_cheer", name = { ar = "هتاف (Cheer)", en = "Cheer" }, category = "Happy", assetId = "129423030", catalog = true },
+	{ id = "e_laugh", name = { ar = "ضحكة (Laugh)", en = "Laugh" }, category = "Funny", assetId = "129423131", catalog = true },
+	{ id = "e_dance1", name = { ar = "رقصة 1 (Dance 1)", en = "Dance 1" }, category = "Dance", assetId = "182435998", catalog = true },
+	{ id = "e_dance2", name = { ar = "رقصة 2 (Dance 2)", en = "Dance 2" }, category = "Dance", assetId = "182436842", catalog = true },
+	{ id = "e_dance3", name = { ar = "رقصة 3 (Dance 3)", en = "Dance 3" }, category = "Dance", assetId = "182436935", catalog = true },
+	{ id = "e_stadium", name = { ar = "تحية الملعب (Stadium)", en = "Stadium" }, category = "Reactions", assetId = "33606864", catalog = true },
 }
+
 local BUILTIN_ANIMS = {
-	{ id = "a1", name = { ar = "خمول 1", en = "Idle 1" }, category = "Idle", assetId = "", catalog = false },
-	{ id = "a2", name = { ar = "حركة 1", en = "Action 1" }, category = "Actions", assetId = "", catalog = false },
+	{ id = "a_salute", name = { ar = "تحية عسكرية (Salute)", en = "Salute" }, category = "Greetings", assetId = "33606897", catalog = false },
+	{ id = "a_tilt", name = { ar = "إمالة الرأس (Tilt)", en = "Tilt" }, category = "Reactions", assetId = "180612465", catalog = false },
+	{ id = "a_idledance", name = { ar = "رقصة خمول (Idle Dance)", en = "Idle Dance" }, category = "Idle", assetId = "33796059", catalog = false },
+	{ id = "a_stomp", name = { ar = "خطوة قوية (Stomp)", en = "Stomp" }, category = "Cool", assetId = "180611870", catalog = false },
 }
+
 local CATS = { "Dance", "Greetings", "Cool", "Idle", "Actions", "Funny", "Happy", "Reactions" }
 
 local Items = { emote = {}, anim = {} }
@@ -291,7 +307,8 @@ local function makeEntry(kind, raw)
 	local cat = tostring(raw.category or raw.cat or "Idle")
 	if not table.find(CATS, cat) then cat = "Idle" end
 	local aid = normId(raw.assetId)
-	local thumb = (type(raw.thumb) == "string" and raw.thumb ~= "") and raw.thumb or (aid and ("rbxthumb://type=Asset&id=%s&w=150&h=150"):format(aid) or nil)
+	local thumb = (type(raw.thumb) == "string" and raw.thumb ~= "") and raw.thumb
+		or (aid and ("rbxthumb://type=Asset&id=%s&w=150&h=150"):format(aid) or nil)
 	local obj = {
 		kind = kind,
 		id = id,
@@ -349,6 +366,7 @@ end
 
 local PB = { track = nil, anim = nil, item = nil }
 local StatusLbl
+local notify
 
 local function setStatus(k, extra)
 	if StatusLbl then
@@ -376,8 +394,6 @@ local function pushRecent(item)
 	while #Config.recent > 20 do table.remove(Config.recent) end
 	saveConfig()
 end
-
-local notify
 
 local function playItem(item)
 	if not item or not item.assetId then
@@ -541,6 +557,7 @@ local function setOpen(v)
 	MainWindow.Visible = v
 end
 
+-- TopBar
 local TopBar = Instance.new("Frame")
 TopBar.Size = UDim2.new(1, 0, 0, 46)
 TopBar.BorderSizePixel = 0
@@ -588,8 +605,37 @@ local function topBtn(ic, xOff, fn)
 	b.Activated:Connect(fn)
 end
 
-topBtn("Minimize", -42, function() setOpen(false) end)
-topBtn("Close", -10, function() setOpen(false) end)
+local sideW = (Camera.ViewportSize.X < 560) and 126 or 162
+local SideBar = Instance.new("Frame")
+SideBar.Position = UDim2.fromOffset(0, 46)
+SideBar.Size = UDim2.new(0, sideW, 1, -46)
+SideBar.BorderSizePixel = 0
+SideBar.Visible = not Config.sidebarHidden
+SideBar.ZIndex = 101
+SideBar.Parent = MainWindow
+bind(SideBar, "BackgroundColor3", "sidebar")
+
+local Area = Instance.new("Frame")
+Area.Position = UDim2.fromOffset(Config.sidebarHidden and 0 or sideW, 46)
+Area.Size = UDim2.new(1, Config.sidebarHidden and 0 or -sideW, 1, -46)
+Area.BackgroundTransparency = 1
+Area.ZIndex = 101
+Area.Parent = MainWindow
+
+local function applySidebarState()
+	local hidden = Config.sidebarHidden
+	SideBar.Visible = not hidden
+	Area.Position = UDim2.fromOffset(hidden and 0 or sideW, 46)
+	Area.Size = UDim2.new(1, hidden and 0 or -sideW, 1, -46)
+end
+
+topBtn("Menu", -76, function()
+	Config.sidebarHidden = not Config.sidebarHidden
+	applySidebarState()
+	saveConfig()
+end)
+topBtn("Minimize", -44, function() setOpen(false) end)
+topBtn("Close", -12, function() setOpen(false) end)
 
 do
 	local dragging = false
@@ -618,15 +664,6 @@ do
 	end)
 end
 
-local sideW = (Camera.ViewportSize.X < 560) and 120 or 160
-local SideBar = Instance.new("Frame")
-SideBar.Position = UDim2.fromOffset(0, 46)
-SideBar.Size = UDim2.new(0, sideW, 1, -46)
-SideBar.BorderSizePixel = 0
-SideBar.ZIndex = 101
-SideBar.Parent = MainWindow
-bind(SideBar, "BackgroundColor3", "sidebar")
-
 local sList = Instance.new("UIListLayout")
 sList.Padding = UDim.new(0, 6)
 sList.SortOrder = Enum.SortOrder.LayoutOrder
@@ -637,13 +674,6 @@ sPad.PaddingTop = UDim.new(0, 8)
 sPad.PaddingLeft = UDim.new(0, 8)
 sPad.PaddingRight = UDim.new(0, 8)
 sPad.Parent = SideBar
-
-local Area = Instance.new("Frame")
-Area.Position = UDim2.fromOffset(sideW, 46)
-Area.Size = UDim2.new(1, -sideW, 1, -46)
-Area.BackgroundTransparency = 1
-Area.ZIndex = 101
-Area.Parent = MainWindow
 
 local SearchFrame = Instance.new("Frame")
 SearchFrame.Position = UDim2.fromOffset(10, 8)
@@ -835,16 +865,6 @@ local function makeCard(item, order)
 		img.ZIndex = 105
 		img.Parent = thBox
 		round(img, 8)
-	else
-		local nt = Instance.new("TextLabel")
-		nt.BackgroundTransparency = 1
-		nt.Size = UDim2.fromScale(1, 1)
-		nt.Font = Enum.Font.Gotham
-		nt.TextSize = 11
-		nt.Text = L("noThumb")
-		nt.ZIndex = 105
-		nt.Parent = thBox
-		bind(nt, "TextColor3", "sub")
 	end
 
 	local nLbl = Instance.new("TextLabel")
@@ -1147,21 +1167,22 @@ SearchBox:GetPropertyChangedSignal("Text"):Connect(function()
 	renderView()
 end)
 
+--// Toggle Button (Open / Close Menu)
 local Float = Instance.new("TextButton")
-Float.Name = "FloatBtn"
-Float.Size = UDim2.fromOffset(48, 48)
+Float.Name = "MenuToggleBtn"
+Float.Size = UDim2.fromOffset(52, 52)
 Float.Position = UDim2.fromOffset(
-	Config.floatX or math.max(12, Camera.ViewportSize.X - 64),
-	Config.floatY or math.floor(Camera.ViewportSize.Y * 0.45)
+	Config.floatX or 16,
+	Config.floatY or math.floor(Camera.ViewportSize.Y * 0.65)
 )
 Float.Text = ""
 Float.AutoButtonColor = false
-Float.ZIndex = 500
+Float.ZIndex = 600
 Float.Parent = ScreenGui
-round(Float, 24)
-stroke(Float, "accent", 1.5)
+round(Float, 26)
+stroke(Float, "accent", 2)
 bind(Float, "BackgroundColor3", "card")
-makeIcon(Float, "Emote", 20, "accent", 14, 14)
+makeIcon(Float, "Wind", 22, "accent", 15, 15)
 
 do
 	local drag, moved = false, false
@@ -1207,4 +1228,4 @@ end
 loadLibrary()
 refreshColors()
 renderView()
-notify("ALAWI EMOTE STUDIO [" .. mountTarget .. "]")
+notify("ALAWI EMOTE STUDIO · Ready")
