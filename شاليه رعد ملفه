@@ -1,5 +1,7 @@
 اول شي
 game:GetService("Players").LocalPlayer.Backpack["\217\131\217\132\216\168\216\180\216\169 \216\167\217\132\217\134\216\172\217\136\217\133"]:GetChildren()[5]
+الي بعده 
+game:GetService("Players").LocalPlayer.Backpack["\217\131\217\132\216\168\216\180\216\169 \216\167\217\132\217\134\216\172\217\136\217\133"].RemoteEvent
 ثاني شي
 -- Script Path: game:GetService("Players").hdhjjlawe.Backpack["\217\131\217\132\216\168\216\180\216\169 \216\167\217\132\217\134\216\172\217\136\217\133"].LocalScript
 -- Took 0.81s to decompile.
