@@ -1,0 +1,2321 @@
+--[[
+	ALAWI EMOTE STUDIO V1
+	Developer: مطور علاوي
+	Target: compatible executor environment (client side). Not a Roblox Studio plugin.
+
+	STATUS: Written as a complete single file. NOT tested inside Roblox by the author.
+	Verify every feature in your own experience before relying on it.
+
+	DATA RULES
+	- No icon IDs, thumbnails, or Animation IDs are invented here.
+	- Fill ICON_IDS with your own rbxassetid values when you supply your icon library.
+	- Add emotes/animations either in BUILTIN_* below or in ALAWI_EMOTES.json (see report).
+	- Thumbnails: a custom `thumb` URL is used when provided; otherwise an rbxthumb URL is
+	  derived from your own assetId.
+
+	OWNERSHIP RULES
+	- Catalog items are checked with MarketplaceService:PlayerOwnsAsset (official API).
+	- Items the player does not own are blocked. Nothing bypasses purchases or permissions.
+]]
+
+--// Replace a previous instance from this script
+do
+	local env = typeof(getgenv) == "function" and getgenv() or nil
+	if env and env.ALAWI_EMOTE_STUDIO_V1 and typeof(env.ALAWI_EMOTE_STUDIO_V1.Destroy) == "function" then
+		pcall(env.ALAWI_EMOTE_STUDIO_V1.Destroy)
+	end
+end
+
+--// ===== SERVICES =====
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+local UIS = game:GetService("UserInputService")
+local TweenService = game:GetService("TweenService")
+local HttpService = game:GetService("HttpService")
+local MarketplaceService = game:GetService("MarketplaceService")
+local CoreGui = game:GetService("CoreGui")
+
+local LocalPlayer = Players.LocalPlayer
+while not workspace.CurrentCamera do
+	task.wait()
+end
+local Camera = workspace.CurrentCamera
+local ENV = typeof(getgenv) == "function" and getgenv() or nil
+
+local canFS = typeof(readfile) == "function" and typeof(writefile) == "function"
+local SAVE_FILE = "ALAWI_EMOTE_STUDIO_V1_save.json"
+local EXTERNAL_FILE = "ALAWI_EMOTES.json"
+
+--// ===== MAID (cleanup) =====
+local Maid = {}
+Maid.__index = Maid
+function Maid.new()
+	return setmetatable({ items = {} }, Maid)
+end
+function Maid:Add(x)
+	table.insert(self.items, x)
+	return x
+end
+function Maid:Clean()
+	for i = #self.items, 1, -1 do
+		local x = self.items[i]
+		self.items[i] = nil
+		if typeof(x) == "RBXScriptConnection" then
+			x:Disconnect()
+		elseif typeof(x) == "Instance" then
+			pcall(x.Destroy, x)
+		elseif type(x) == "function" then
+			pcall(x)
+		end
+	end
+end
+local GlobalMaid = Maid.new()
+local PlayMaid = Maid.new()
+
+--// ===== COLOR / HEX HELPERS =====
+local function hexToColor(h)
+	if type(h) ~= "string" then
+		return nil
+	end
+	h = h:gsub("#", "")
+	if #h ~= 6 then
+		return nil
+	end
+	local r, g, b = tonumber(h:sub(1, 2), 16), tonumber(h:sub(3, 4), 16), tonumber(h:sub(5, 6), 16)
+	if not (r and g and b) then
+		return nil
+	end
+	return Color3.fromRGB(r, g, b)
+end
+
+local function colorToHex(c)
+	return string.format(
+		"%02X%02X%02X",
+		math.floor(c.R * 255 + 0.5),
+		math.floor(c.G * 255 + 0.5),
+		math.floor(c.B * 255 + 0.5)
+	)
+end
+
+local function deepCopy(t)
+	if type(t) ~= "table" then
+		return t
+	end
+	local out = {}
+	for k, v in pairs(t) do
+		out[k] = deepCopy(v)
+	end
+	return out
+end
+
+--// ===== TRANSLATIONS =====
+-- Keys are listed once. Each language pack is a "|"-separated list in the same order.
+local KEYS = {
+	"emotes", "anims", "favs", "colls", "recent", "settings",
+	"search", "all", "play", "stop", "restart", "fav", "info", "close", "back",
+	"ready", "placeholder", "noId", "notOwned", "unknown", "noThumb", "owned", "equipped", "notEquipped",
+	"noChar", "loading", "playing", "stopped", "failed", "loadFailed", "busy",
+	"noResults", "emptyList", "emptyFavs", "emptyRecent", "emptyColl",
+	"appearance", "interface", "library", "language", "performance",
+	"theme", "gradient", "transparency", "rgb", "scale", "layout", "on", "off", "reset", "save",
+	"collections", "create", "delete", "customId", "invalidId", "speed", "loop", "autoStop",
+	"reduceFx", "persist", "clear", "grid", "compact", "detailed", "sort", "sortName", "sortCat", "sortFav",
+	"auto", "phone", "tablet", "pc",
+	"cat_Dance", "cat_Funny", "cat_Happy", "cat_Sad", "cat_Cool", "cat_Actions", "cat_Idle", "cat_Greetings", "cat_Reactions",
+	"assetId", "notSet", "category", "navToggle", "floatTrans", "resetFloat", "newColl", "rgbSpeed", "customHint",
+}
+
+local KEYIDX = {}
+for i, k in ipairs(KEYS) do
+	KEYIDX[k] = i
+end
+
+local PACK = {
+	en = "Emotes|Animations|Favorites|Collections|Recent|Settings|Search|All|Play|Stop|Restart|Favorite|Info|Close|Back|Ready|Placeholder|No ID|Not owned|Unverified|No preview|Owned|Equipped|Not equipped|No character|Loading|Playing|Stopped|Failed|Load failed|Busy|No results|Library is empty|No favorites yet|No recent items|Collection is empty|Appearance|Interface|Library|Language|Performance|Theme|Gradient|Transparency|RGB border|Scale|Layout|On|Off|Reset|Save|Collections|Create|Delete|Custom ID|Invalid value|Speed|Loop|Auto stop|Reduce effects|Persist|Clear|Grid|Compact|Detailed|Sort|Name|Category|Favorites first|Auto|Phone|Tablet|PC|Dance|Funny|Happy|Sad|Cool|Actions|Idle|Greetings|Reactions|Asset ID|Not set|Category|Navigation|Float transparency|Reset float|New collection|RGB speed|Enter digits only",
+	ar = "الحركات|الأنيميشن|المفضلة|المجموعات|السجل|الإعدادات|بحث|الكل|تشغيل|إيقاف|إعادة|مفضلة|تفاصيل|إغلاق|رجوع|جاهز|تجريبي|لا يوجد ID|غير مملوك|غير موثّق|لا توجد صورة|مملوك|مُجهّز|غير مُجهّز|لا توجد شخصية|جارٍ التحميل|يعمل الآن|متوقف|فشل|فشل التحميل|مشغول|لا توجد نتائج|المكتبة فارغة|لا توجد مفضلة بعد|لا يوجد سجل|المجموعة فارغة|المظهر|الواجهة|المكتبة|اللغة|الأداء|الثيم|تدرج|الشفافية|حدود RGB|الحجم|التخطيط|تشغيل|إيقاف|إعادة ضبط|حفظ|المجموعات|إنشاء|حذف|معرّف مخصص|قيمة غير صالحة|السرعة|تكرار|إيقاف تلقائي|تقليل التأثيرات|حفظ دائم|مسح|شبكة|مضغوط|مفصل|ترتيب|الاسم|الفئة|المفضلة أولاً|تلقائي|هاتف|تابلت|كمبيوتر|رقص|مضحك|سعيد|حزين|رائع|أفعال|خمول|تحيات|ردود فعل|معرّف الأصل|غير محدد|الفئة|التنقل|شفافية الزر العائم|إعادة الزر العائم|مجموعة جديدة|سرعة RGB|أدخل أرقاماً فقط",
+	fr = "Émotes|Animations|Favoris|Collections|Récents|Paramètres|Rechercher|Tout|Jouer|Arrêter|Relancer|Favori|Infos|Fermer|Retour|Prêt|Espace réservé|Pas d'ID|Non possédé|Non vérifié|Pas d'aperçu|Possédé|Équipé|Non équipé|Pas de personnage|Chargement|En cours|Arrêté|Échec|Échec du chargement|Occupé|Aucun résultat|Bibliothèque vide|Aucun favori|Aucun récent|Collection vide|Apparence|Interface|Bibliothèque|Langue|Performance|Thème|Dégradé|Transparence|Bordure RGB|Échelle|Disposition|Oui|Non|Réinitialiser|Enregistrer|Collections|Créer|Supprimer|ID personnalisé|Valeur invalide|Vitesse|Boucle|Arrêt auto|Réduire les effets|Persistance|Effacer|Grille|Compact|Détaillé|Trier|Nom|Catégorie|Favoris d'abord|Auto|Téléphone|Tablette|PC|Danse|Drôle|Joyeux|Triste|Cool|Actions|Repos|Salutations|Réactions|ID d'asset|Non défini|Catégorie|Navigation|Transparence du bouton|Réinitialiser le bouton|Nouvelle collection|Vitesse RGB|Chiffres uniquement",
+	it = "Emote|Animazioni|Preferiti|Raccolte|Recenti|Impostazioni|Cerca|Tutti|Riproduci|Ferma|Riavvia|Preferito|Info|Chiudi|Indietro|Pronto|Segnaposto|Nessun ID|Non posseduto|Non verificato|Nessuna anteprima|Posseduto|Equipaggiato|Non equipaggiato|Nessun personaggio|Caricamento|In riproduzione|Fermato|Errore|Caricamento fallito|Occupato|Nessun risultato|Libreria vuota|Nessun preferito|Nessun elemento recente|Raccolta vuota|Aspetto|Interfaccia|Libreria|Lingua|Prestazioni|Tema|Gradiente|Trasparenza|Bordo RGB|Scala|Layout|Sì|No|Ripristina|Salva|Raccolte|Crea|Elimina|ID personalizzato|Valore non valido|Velocità|Ciclo|Stop automatico|Riduci effetti|Persistenza|Pulisci|Griglia|Compatta|Dettagliata|Ordina|Nome|Categoria|Preferiti prima|Auto|Telefono|Tablet|PC|Danza|Divertente|Felice|Triste|Cool|Azioni|Inattivo|Saluti|Reazioni|ID asset|Non impostato|Categoria|Navigazione|Trasparenza pulsante|Ripristina pulsante|Nuova raccolta|Velocità RGB|Solo cifre",
+	tr = "Emotelar|Animasyonlar|Favoriler|Koleksiyonlar|Son|Ayarlar|Ara|Tümü|Oynat|Durdur|Yeniden|Favori|Bilgi|Kapat|Geri|Hazır|Yer tutucu|ID yok|Sahip değil|Doğrulanmadı|Önizleme yok|Sahip|Takılı|Takılı değil|Karakter yok|Yükleniyor|Oynatılıyor|Durduruldu|Başarısız|Yükleme başarısız|Meşgul|Sonuç yok|Kütüphane boş|Henüz favori yok|Son öğe yok|Koleksiyon boş|Görünüm|Arayüz|Kütüphane|Dil|Performans|Tema|Degrade|Saydamlık|RGB kenar|Ölçek|Düzen|Açık|Kapalı|Sıfırla|Kaydet|Koleksiyonlar|Oluştur|Sil|Özel ID|Geçersiz değer|Hız|Döngü|Otomatik durdur|Efektleri azalt|Kalıcılık|Temizle|Izgara|Kompakt|Ayrıntılı|Sırala|Ad|Kategori|Favoriler önce|Oto|Telefon|Tablet|PC|Dans|Komik|Mutlu|Üzgün|Havalı|Eylemler|Boşta|Selamlar|Tepkiler|Asset ID|Ayarlanmadı|Kategori|Gezinme|Düğme saydamlığı|Düğmeyi sıfırla|Yeni koleksiyon|RGB hızı|Yalnızca rakam",
+	es = "Emotes|Animaciones|Favoritos|Colecciones|Recientes|Ajustes|Buscar|Todo|Reproducir|Detener|Reiniciar|Favorito|Info|Cerrar|Atrás|Listo|Marcador|Sin ID|No posees|No verificado|Sin vista previa|Posees|Equipado|No equipado|Sin personaje|Cargando|Reproduciendo|Detenido|Error|Error al cargar|Ocupado|Sin resultados|Biblioteca vacía|Aún no hay favoritos|Sin elementos recientes|Colección vacía|Apariencia|Interfaz|Biblioteca|Idioma|Rendimiento|Tema|Degradado|Transparencia|Borde RGB|Escala|Diseño|Sí|No|Restablecer|Guardar|Colecciones|Crear|Eliminar|ID personalizado|Valor no válido|Velocidad|Bucle|Parada automática|Reducir efectos|Persistir|Limpiar|Cuadrícula|Compacto|Detallado|Ordenar|Nombre|Categoría|Favoritos primero|Auto|Teléfono|Tableta|PC|Baile|Gracioso|Feliz|Triste|Genial|Acciones|Reposo|Saludos|Reacciones|ID del asset|No definido|Categoría|Navegación|Transparencia del botón|Restablecer botón|Nueva colección|Velocidad RGB|Solo dígitos",
+	de = "Emotes|Animationen|Favoriten|Sammlungen|Zuletzt|Einstellungen|Suche|Alle|Abspielen|Stoppen|Neustarten|Favorit|Info|Schließen|Zurück|Bereit|Platzhalter|Keine ID|Nicht besessen|Nicht verifiziert|Keine Vorschau|Besessen|Ausgerüstet|Nicht ausgerüstet|Kein Charakter|Lädt|Läuft|Gestoppt|Fehlgeschlagen|Laden fehlgeschlagen|Beschäftigt|Keine Ergebnisse|Bibliothek leer|Noch keine Favoriten|Kein Verlauf|Sammlung leer|Darstellung|Oberfläche|Bibliothek|Sprache|Leistung|Design|Verlauf|Transparenz|RGB-Rahmen|Skalierung|Layout|An|Aus|Zurücksetzen|Speichern|Sammlungen|Erstellen|Löschen|Eigene ID|Ungültiger Wert|Geschwindigkeit|Schleife|Auto-Stopp|Effekte reduzieren|Dauerhaft|Leeren|Raster|Kompakt|Detailliert|Sortieren|Name|Kategorie|Favoriten zuerst|Auto|Handy|Tablet|PC|Tanz|Lustig|Fröhlich|Traurig|Cool|Aktionen|Leerlauf|Grüße|Reaktionen|Asset-ID|Nicht gesetzt|Kategorie|Navigation|Schaltflächen-Transparenz|Schwebeknopf zurücksetzen|Neue Sammlung|RGB-Geschwindigkeit|Nur Ziffern",
+	ru = "Эмоции|Анимации|Избранное|Коллекции|Недавние|Настройки|Поиск|Все|Играть|Стоп|Заново|В избранное|Инфо|Закрыть|Назад|Готово|Заглушка|Нет ID|Не куплено|Не проверено|Нет превью|Куплено|Надето|Не надето|Нет персонажа|Загрузка|Воспроизводится|Остановлено|Ошибка|Не удалось загрузить|Занято|Нет результатов|Библиотека пуста|Избранного пока нет|Нет недавних|Коллекция пуста|Оформление|Интерфейс|Библиотека|Язык|Производительность|Тема|Градиент|Прозрачность|RGB-рамка|Масштаб|Макет|Вкл|Выкл|Сброс|Сохранить|Коллекции|Создать|Удалить|Свой ID|Неверное значение|Скорость|Повтор|Авто-стоп|Меньше эффектов|Сохранять|Очистить|Сетка|Компакт|Подробно|Сортировка|Имя|Категория|Избранное первым|Авто|Телефон|Планшет|ПК|Танец|Весёлое|Радость|Грусть|Крутое|Действия|Покой|Приветствия|Реакции|ID ассета|Не задан|Категория|Навигация|Прозрачность кнопки|Сброс кнопки|Новая коллекция|Скорость RGB|Только цифры",
+	pt = "Emotes|Animações|Favoritos|Coleções|Recentes|Configurações|Pesquisar|Todos|Reproduzir|Parar|Reiniciar|Favorito|Info|Fechar|Voltar|Pronto|Espaço reservado|Sem ID|Não possui|Não verificado|Sem prévia|Possui|Equipado|Não equipado|Sem personagem|Carregando|Reproduzindo|Parado|Falhou|Falha ao carregar|Ocupado|Nenhum resultado|Biblioteca vazia|Nenhum favorito ainda|Nenhum recente|Coleção vazia|Aparência|Interface|Biblioteca|Idioma|Desempenho|Tema|Gradiente|Transparência|Borda RGB|Escala|Layout|Ligado|Desligado|Redefinir|Salvar|Coleções|Criar|Excluir|ID personalizado|Valor inválido|Velocidade|Repetir|Parada automática|Reduzir efeitos|Persistir|Limpar|Grade|Compacto|Detalhado|Ordenar|Nome|Categoria|Favoritos primeiro|Auto|Celular|Tablet|PC|Dança|Engraçado|Feliz|Triste|Legal|Ações|Ocioso|Saudações|Reações|ID do asset|Não definido|Categoria|Navegação|Transparência do botão|Redefinir botão|Nova coleção|Velocidade RGB|Somente números",
+	id = "Emote|Animasi|Favorit|Koleksi|Terbaru|Pengaturan|Cari|Semua|Putar|Berhenti|Ulang|Favorit|Info|Tutup|Kembali|Siap|Placeholder|Tanpa ID|Belum dimiliki|Belum diverifikasi|Tanpa pratinjau|Dimiliki|Dipasang|Tidak dipasang|Tanpa karakter|Memuat|Sedang diputar|Berhenti|Gagal|Gagal memuat|Sibuk|Tidak ada hasil|Pustaka kosong|Belum ada favorit|Belum ada riwayat|Koleksi kosong|Tampilan|Antarmuka|Pustaka|Bahasa|Performa|Tema|Gradien|Transparansi|Bingkai RGB|Skala|Tata letak|Aktif|Nonaktif|Atur ulang|Simpan|Koleksi|Buat|Hapus|ID kustom|Nilai tidak valid|Kecepatan|Ulang otomatis|Henti otomatis|Kurangi efek|Simpan permanen|Bersihkan|Kisi|Ringkas|Detail|Urutkan|Nama|Kategori|Favorit dulu|Otomatis|Ponsel|Tablet|PC|Dansa|Lucu|Senang|Sedih|Keren|Aksi|Diam|Salam|Reaksi|ID aset|Belum diatur|Kategori|Navigasi|Transparansi tombol|Atur ulang tombol|Koleksi baru|Kecepatan RGB|Hanya angka",
+	ja = "エモート|アニメーション|お気に入り|コレクション|最近|設定|検索|すべて|再生|停止|再起動|お気に入り|情報|閉じる|戻る|準備完了|プレースホルダー|IDなし|未所有|未確認|プレビューなし|所有|装備中|未装備|キャラクターなし|読み込み中|再生中|停止済み|失敗|読み込み失敗|使用中|結果なし|ライブラリが空です|お気に入りはまだありません|最近の項目はありません|コレクションが空です|外観|インターフェース|ライブラリ|言語|パフォーマンス|テーマ|グラデーション|透明度|RGBの枠|スケール|レイアウト|オン|オフ|リセット|保存|コレクション|作成|削除|カスタムID|無効な値|速度|ループ|自動停止|エフェクト削減|保存を維持|クリア|グリッド|コンパクト|詳細|並べ替え|名前|カテゴリ|お気に入り優先|自動|スマホ|タブレット|PC|ダンス|面白い|ハッピー|悲しい|クール|アクション|アイドル|挨拶|リアクション|アセットID|未設定|カテゴリ|ナビゲーション|ボタンの透明度|ボタンをリセット|新しいコレクション|RGB速度|数字のみ",
+	zh = "表情|动画|收藏|合集|最近|设置|搜索|全部|播放|停止|重新播放|收藏|详情|关闭|返回|就绪|占位|无ID|未拥有|未验证|无预览|已拥有|已装备|未装备|无角色|加载中|播放中|已停止|失败|加载失败|忙碌|无结果|资源库为空|暂无收藏|暂无记录|合集为空|外观|界面|资源库|语言|性能|主题|渐变|透明度|RGB边框|缩放|布局|开|关|重置|保存|合集|创建|删除|自定义ID|无效值|速度|循环|自动停止|减少特效|持久保存|清除|网格|紧凑|详细|排序|名称|分类|收藏优先|自动|手机|平板|电脑|舞蹈|搞笑|开心|难过|酷|动作|待机|问候|反应|资源ID|未设置|分类|导航|按钮透明度|重置按钮|新建合集|RGB速度|仅数字",
+}
+
+local LANG = {}
+for code, s in pairs(PACK) do
+	local list = {}
+	for seg in string.gmatch(s, "([^|]+)") do
+		table.insert(list, seg)
+	end
+	LANG[code] = list
+end
+
+local LANG_NAMES = {
+	{ "ar", "العربية" }, { "en", "English" }, { "it", "Italiano" }, { "fr", "Français" },
+	{ "es", "Español" }, { "tr", "Türkçe" }, { "de", "Deutsch" }, { "ru", "Русский" },
+	{ "pt", "Português" }, { "id", "Bahasa Indonesia" }, { "ja", "日本語" }, { "zh", "中文" },
+}
+
+local Config = {}
+
+local function T(key)
+	local idx = KEYIDX[key]
+	if not idx then
+		return key
+	end
+	local pack = LANG[Config and Config.lang or "en"]
+	return (pack and pack[idx]) or LANG.en[idx] or key
+end
+
+local function isRTL()
+	return Config.lang == "ar"
+end
+
+--// ===== THEMES (15) =====
+local THEME_NAMES = {
+	"Wind Dark", "AMOLED Black", "Roblox Blue", "Minecraft Green", "Nether Purple",
+	"Cyber Neon", "Blood Red", "Ocean Blue", "Snow White", "Emerald",
+	"Midnight", "Galaxy", "Obsidian", "Diamond", "Custom Theme",
+}
+
+local THEMES = {
+	["Wind Dark"] = { bg = "12121A", panel = "1C1C27", card = "25253A", accent = "6366F1", text = "F0F0F5", sub = "9696A5", gold = "FFC850", border = "6366F1" },
+	["AMOLED Black"] = { bg = "000000", panel = "0B0B0B", card = "151515", accent = "FFFFFF", text = "FFFFFF", sub = "8A8A8A", gold = "FFC850", border = "FFFFFF" },
+	["Roblox Blue"] = { bg = "0B1A2E", panel = "10243F", card = "173457", accent = "00A2FF", text = "FFFFFF", sub = "A9C7E6", gold = "FFD166", border = "00A2FF" },
+	["Minecraft Green"] = { bg = "10210F", panel = "1A3317", card = "24461F", accent = "5DBB3A", text = "F2FFEC", sub = "A8C99A", gold = "FFD166", border = "5DBB3A" },
+	["Nether Purple"] = { bg = "160818", panel = "22102A", card = "32173C", accent = "A23BDB", text = "F6EBFF", sub = "BDA0D0", gold = "FFB84D", border = "A23BDB" },
+	["Cyber Neon"] = { bg = "06060F", panel = "0E0E1E", card = "16162E", accent = "00FFE0", text = "E8FFFC", sub = "6FA8A0", gold = "FF2BD6", border = "00FFE0" },
+	["Blood Red"] = { bg = "140607", panel = "221013", card = "331820", accent = "E0283B", text = "FFEDEE", sub = "C99AA0", gold = "FFB347", border = "E0283B" },
+	["Ocean Blue"] = { bg = "06141F", panel = "0C2232", card = "12304A", accent = "1FA6D9", text = "E8F6FF", sub = "8CB4CC", gold = "FFD27A", border = "1FA6D9" },
+	["Snow White"] = { bg = "F4F6FA", panel = "FFFFFF", card = "E9EDF4", accent = "3B6FE0", text = "1B1E2B", sub = "5E6578", gold = "D99A00", border = "3B6FE0" },
+	["Emerald"] = { bg = "05140E", panel = "0B2219", card = "123126", accent = "10B981", text = "E6FFF5", sub = "88BFA8", gold = "FFD166", border = "10B981" },
+	["Midnight"] = { bg = "070B1A", panel = "0D1430", card = "152048", accent = "7C8CFF", text = "E7EAFF", sub = "8E96C4", gold = "FFCB6B", border = "7C8CFF" },
+	["Galaxy"] = { bg = "0B0718", panel = "18102E", card = "251A44", accent = "FF6EC7", text = "FCEFFF", sub = "B9A6D9", gold = "FFD27F", border = "FF6EC7" },
+	["Obsidian"] = { bg = "0A0A0C", panel = "141418", card = "1E1E24", accent = "9AA0AE", text = "EDEFF3", sub = "7A808C", gold = "E7C56B", border = "9AA0AE" },
+	["Diamond"] = { bg = "0F1A22", panel = "172835", card = "203546", accent = "A8E6FF", text = "F5FBFF", sub = "9CC3D6", gold = "FFE38A", border = "A8E6FF" },
+}
+
+local THEME_KEYS = { "bg", "panel", "card", "accent", "text", "sub", "gold", "border" }
+
+--// ===== CONFIG =====
+local DEFAULT_CONFIG = {
+	persist = true,
+	lang = "en",
+	theme = "Wind Dark",
+	custom = deepCopy(THEMES["Wind Dark"]),
+	scale = 1,
+	transparency = 0.05,
+	rgb = true,
+	rgbSpeed = 1,
+	gradient = true,
+	layout = "auto",
+	floatTrans = 0.1,
+	navCollapsed = false,
+	displayMode = "grid",
+	sort = "name",
+	loop = false,
+	speed = 1,
+	autoStop = true,
+	favorites = {},
+	collections = {},
+	recent = {},
+	searches = {},
+}
+
+Config = deepCopy(DEFAULT_CONFIG)
+
+local function loadConfig()
+	if not canFS then
+		return
+	end
+	local ok, raw = pcall(readfile, SAVE_FILE)
+	if not ok or type(raw) ~= "string" then
+		return
+	end
+	local ok2, data = pcall(HttpService.JSONDecode, HttpService, raw)
+	if not ok2 or type(data) ~= "table" then
+		return
+	end
+	for k, v in pairs(data) do
+		Config[k] = v
+	end
+	for _, k in ipairs({ "custom", "favorites", "collections", "recent", "searches" }) do
+		if type(Config[k]) ~= "table" then
+			Config[k] = deepCopy(DEFAULT_CONFIG[k])
+		end
+	end
+	Config.scale = math.clamp(tonumber(Config.scale) or 1, 0.7, 1.3)
+	Config.speed = math.clamp(tonumber(Config.speed) or 1, 0.25, 2)
+	Config.transparency = math.clamp(tonumber(Config.transparency) or 0.05, 0, 0.6)
+	Config.floatTrans = math.clamp(tonumber(Config.floatTrans) or 0.1, 0, 0.8)
+	for k, v in pairs(DEFAULT_CONFIG.custom) do
+		if type(Config.custom[k]) ~= "string" then
+			Config.custom[k] = v
+		end
+	end
+end
+
+local saveToken = 0
+local function scheduleSave()
+	if not canFS or not Config.persist then
+		return
+	end
+	saveToken += 1
+	local my = saveToken
+	task.delay(0.6, function()
+		if my ~= saveToken then
+			return
+		end
+		local ok, json = pcall(HttpService.JSONEncode, HttpService, Config)
+		if ok then
+			pcall(writefile, SAVE_FILE, json)
+		end
+	end)
+end
+
+loadConfig()
+
+--// ===== PALETTE + BINDINGS (theme and language update everything live) =====
+local Palette = {}
+
+local function buildPalette()
+	local src
+	if Config.theme == "Custom Theme" then
+		src = Config.custom
+	else
+		src = THEMES[Config.theme] or THEMES["Wind Dark"]
+	end
+	for _, k in ipairs(THEME_KEYS) do
+		Palette[k] = hexToColor(src[k]) or hexToColor(THEMES["Wind Dark"][k])
+	end
+end
+buildPalette()
+
+local Bindings = {}
+
+local function applyBinding(b)
+	local o = b.obj
+	if b.kind == "theme" then
+		o[b.prop] = Palette[b.arg]
+	elseif b.kind == "text" then
+		o[b.prop] = T(b.arg)
+	elseif b.kind == "align" then
+		o[b.prop] = isRTL() and Enum.TextXAlignment.Right or Enum.TextXAlignment.Left
+	elseif b.kind == "trans" then
+		o[b.prop] = Config.transparency
+	elseif b.kind == "grad" then
+		if Config.gradient then
+			o[b.prop] = ColorSequence.new(Palette.bg, Palette.panel)
+		else
+			o[b.prop] = ColorSequence.new(Palette.bg)
+		end
+	end
+end
+
+local ScreenGui -- assigned below
+
+local function bindNow(obj, prop, kind, arg)
+	local b = { obj = obj, prop = prop, kind = kind, arg = arg }
+	table.insert(Bindings, b)
+	applyBinding(b)
+	return obj
+end
+
+local function refreshBindings()
+	for i = #Bindings, 1, -1 do
+		local b = Bindings[i]
+		if not ScreenGui or not b.obj:IsDescendantOf(ScreenGui) then
+			table.remove(Bindings, i)
+		else
+			applyBinding(b)
+		end
+	end
+end
+
+--// ===== UI HELPERS =====
+local function new(class, props, parent)
+	local o = Instance.new(class)
+	for k, v in pairs(props or {}) do
+		o[k] = v
+	end
+	if parent then
+		o.Parent = parent
+	end
+	return o
+end
+
+local function corner(parent, radius)
+	return new("UICorner", { CornerRadius = radius or UDim.new(0, 16) }, parent)
+end
+
+local function label(parent, props, key, role, noAlign)
+	local l = new("TextLabel", {
+		BackgroundTransparency = 1,
+		Font = Enum.Font.Gotham,
+		TextSize = 14,
+		TextWrapped = true,
+		TextXAlignment = Enum.TextXAlignment.Left,
+	})
+	for k, v in pairs(props or {}) do
+		l[k] = v
+	end
+	l.Parent = parent
+	bindNow(l, "TextColor3", "theme", role or "text")
+	if key then
+		bindNow(l, "Text", "text", key)
+	end
+	if not noAlign then
+		bindNow(l, "TextXAlignment", "align")
+	end
+	return l
+end
+
+local function button(parent, props, key, bgRole, radius)
+	local b = new("TextButton", {
+		Font = Enum.Font.GothamMedium,
+		TextSize = 13,
+		AutoButtonColor = true,
+		BorderSizePixel = 0,
+		Text = "",
+	})
+	for k, v in pairs(props or {}) do
+		b[k] = v
+	end
+	corner(b, radius or UDim.new(0, 12))
+	bindNow(b, "BackgroundColor3", "theme", bgRole or "card")
+	bindNow(b, "TextColor3", "theme", "text")
+	if key then
+		bindNow(b, "Text", "text", key)
+	end
+	b.Parent = parent
+	return b
+end
+
+local GLYPH = {
+	Play = "▶", Stop = "■", Restart = "↻", Star = "☆", StarFilled = "★", Info = "i",
+	Close = "✕", Minimize = "—", Menu = "≡", Emote = "☺", Animation = "⟳", Settings = "⚙",
+	Folder = "▤", History = "⟲", Search = "⌕", Back = "‹", Plus = "+", Minus = "−", Float = "◉",
+}
+
+-- ===== ICON REGISTRY =====
+-- Fill with your own rbxassetid:// values from your icon library. Empty = glyph fallback.
+local ICON_IDS = {
+	Play = "", Stop = "", Restart = "", Star = "", StarFilled = "", Info = "",
+	Close = "", Minimize = "", Menu = "", Emote = "", Animation = "", Settings = "",
+	Folder = "", History = "", Search = "", Back = "", Plus = "", Minus = "", Float = "",
+}
+
+local function icon(name, parent, size, role)
+	role = role or "text"
+	local id = ICON_IDS[name]
+	local ic
+	if id and id ~= "" then
+		ic = new("ImageLabel", {
+			Name = "Icon_" .. name,
+			BackgroundTransparency = 1,
+			AnchorPoint = Vector2.new(0.5, 0.5),
+			Position = UDim2.fromScale(0.5, 0.5),
+			Size = UDim2.fromOffset(size, size),
+			Image = id,
+		}, parent)
+		bindNow(ic, "ImageColor3", "theme", role)
+	else
+		ic = new("TextLabel", {
+			Name = "Glyph_" .. name,
+			BackgroundTransparency = 1,
+			AnchorPoint = Vector2.new(0.5, 0.5),
+			Position = UDim2.fromScale(0.5, 0.5),
+			Size = UDim2.fromOffset(size, size),
+			Text = GLYPH[name] or "?",
+			TextSize = math.floor(size * 0.8),
+			Font = Enum.Font.GothamBold,
+		}, parent)
+		bindNow(ic, "TextColor3", "theme", role)
+	end
+	return ic
+end
+
+local RgbStrokes = {}
+local function rgbStroke(parent, thickness)
+	local s = new("UIStroke", {
+		Thickness = thickness or 1.5,
+		ApplyStrokeMode = Enum.ApplyStrokeMode.Border,
+		Color = Palette.accent,
+	}, parent)
+	table.insert(RgbStrokes, s)
+	return s
+end
+
+-- Drag for mouse and touch. Returns a function that reports whether the last press was a drag.
+local function makeDraggable(handle, target, onEnd)
+	local dragging, moved = false, false
+	local startInput, startAbs
+	GlobalMaid:Add(handle.InputBegan:Connect(function(input)
+		local t = input.UserInputType
+		if t == Enum.UserInputType.MouseButton1 or t == Enum.UserInputType.Touch then
+			dragging, moved = true, false
+			startInput = input.Position
+			startAbs = target.AbsolutePosition
+		end
+	end))
+	GlobalMaid:Add(UIS.InputEnded:Connect(function(input)
+		local t = input.UserInputType
+		if t == Enum.UserInputType.MouseButton1 or t == Enum.UserInputType.Touch then
+			if dragging and moved and onEnd then
+				onEnd()
+			end
+			dragging = false
+		end
+	end))
+	GlobalMaid:Add(UIS.InputChanged:Connect(function(input)
+		if not dragging then
+			return
+		end
+		local t = input.UserInputType
+		if t ~= Enum.UserInputType.MouseMovement and t ~= Enum.UserInputType.Touch then
+			return
+		end
+		local delta = input.Position - startInput
+		if delta.Magnitude > 6 then
+			moved = true
+		end
+		local vs = Camera.ViewportSize
+		local x = math.clamp(startAbs.X + delta.X, 0, math.max(0, vs.X - target.AbsoluteSize.X))
+		local y = math.clamp(startAbs.Y + delta.Y, 0, math.max(0, vs.Y - target.AbsoluteSize.Y))
+		target.Position = UDim2.fromOffset(x, y)
+	end))
+	return function()
+		return moved
+	end
+end
+
+--// ===== SCREEN GUI =====
+local function getGuiParent()
+	if typeof(gethui) == "function" then
+		local ok, h = pcall(gethui)
+		if ok and typeof(h) == "Instance" then
+			return h
+		end
+	end
+	local ok, cg = pcall(function()
+		return CoreGui
+	end)
+	if ok and cg then
+		return cg
+	end
+	return LocalPlayer:WaitForChild("PlayerGui")
+end
+
+local GuiParent = getGuiParent()
+ScreenGui = new("ScreenGui", {
+	Name = "ALAWI_EMOTE_STUDIO_V1",
+	ResetOnSpawn = false,
+	IgnoreGuiInset = true,
+	ZIndexBehavior = Enum.ZIndexBehavior.Sibling,
+})
+do
+	local old = GuiParent:FindFirstChild("ALAWI_EMOTE_STUDIO_V1")
+	if old then
+		old:Destroy()
+	end
+end
+ScreenGui.Parent = GuiParent
+
+local function clearFrame(f)
+	for _, c in ipairs(f:GetChildren()) do
+		if not (c:IsA("UIListLayout") or c:IsA("UIGridLayout") or c:IsA("UIPadding")) then
+			c:Destroy()
+		end
+	end
+end
+
+--// ===== LIBRARY DATA =====
+-- Built-in entries are placeholders with NO asset IDs. Replace them or use ALAWI_EMOTES.json.
+local CATS = { "Dance", "Funny", "Happy", "Sad", "Cool", "Actions", "Idle", "Greetings", "Reactions" }
+
+local BUILTIN_EMOTES = {
+	{ id = "ph_dance_1", name = { en = "Placeholder Dance", ar = "رقصة تجريبية" }, category = "Dance", description = { en = "Replace with your own verified entry.", ar = "استبدلها بعنصر موثّق خاص بك." }, placeholder = true },
+	{ id = "ph_happy_1", name = { en = "Placeholder Happy", ar = "حركة سعيدة تجريبية" }, category = "Happy", description = { en = "Replace with your own verified entry.", ar = "استبدلها بعنصر موثّق خاص بك." }, placeholder = true },
+	{ id = "ph_cool_1", name = { en = "Placeholder Cool", ar = "حركة رائعة تجريبية" }, category = "Cool", description = { en = "Replace with your own verified entry.", ar = "استبدلها بعنصر موثّق خاص بك." }, placeholder = true },
+}
+
+local BUILTIN_ANIMS = {
+	{ id = "ph_idle_1", name = { en = "Placeholder Idle", ar = "أنيميشن خمول تجريبي" }, category = "Idle", description = { en = "Replace with your own verified entry.", ar = "استبدله بعنصر موثّق خاص بك." }, placeholder = true },
+}
+
+local Items = { emote = {}, anim = {} }
+local Index = {}
+
+local function toNames(v)
+	if type(v) == "table" then
+		local en = tostring(v.en or v.ar or "")
+		return { en = en, ar = tostring(v.ar or en) }
+	end
+	local s = tostring(v or "")
+	return { en = s, ar = s }
+end
+
+local function normalizeAssetId(v)
+	if v == nil then
+		return nil
+	end
+	local s = tostring(v)
+	local digits = s:match("^%s*rbxassetid://(%d+)%s*$") or s:match("^%s*(%d+)%s*$")
+	if digits and #digits <= 20 then
+		return digits
+	end
+	return nil
+end
+
+local function makeItem(kind, d)
+	local id = tostring(d.id or (type(d.name) == "string" and d.name) or ("item" .. tostring(math.random(1, 1000000000))))
+	local name = toNames(d.name)
+	local desc = toNames(d.description or d.desc or "")
+	local cat = d.category or d.cat or "Idle"
+	if not table.find(CATS, cat) then
+		cat = "Idle"
+	end
+	local rawId = d.assetId
+	local assetId = normalizeAssetId(rawId)
+	local item = {
+		kind = kind,
+		id = id,
+		key = kind .. ":" .. id,
+		name = name,
+		desc = desc,
+		cat = cat,
+		assetId = assetId,
+		invalid = (rawId ~= nil and assetId == nil),
+		thumb = (type(d.thumb) == "string" and d.thumb ~= "") and d.thumb or nil,
+		catalog = d.catalog == true,
+		verified = d.verified == true,
+		custom = d.custom == true,
+		placeholder = d.placeholder == true,
+	}
+	item.search = string.lower(table.concat({ name.en, name.ar, desc.en, desc.ar, cat, assetId or "", id }, " "))
+	return item
+end
+
+local function nameOf(it)
+	return it.name[Config.lang] or it.name.en
+end
+
+local function descOf(it)
+	return it.desc[Config.lang] or it.desc.en
+end
+
+local function buildLibrary()
+	Items.emote, Items.anim = {}, {}
+	Index = {}
+	local emotesSrc, animsSrc = BUILTIN_EMOTES, BUILTIN_ANIMS
+
+	if canFS then
+		local ok, raw = pcall(readfile, EXTERNAL_FILE)
+		if ok and type(raw) == "string" then
+			local ok2, data = pcall(HttpService.JSONDecode, HttpService, raw)
+			if ok2 and type(data) == "table" then
+				if type(data.emotes) == "table" and #data.emotes > 0 then
+					emotesSrc = data.emotes
+				end
+				if type(data.animations) == "table" and #data.animations > 0 then
+					animsSrc = data.animations
+				end
+			end
+		end
+	end
+
+	for _, d in ipairs(emotesSrc) do
+		local it = makeItem("emote", d)
+		table.insert(Items.emote, it)
+		Index[it.key] = it
+	end
+	for _, d in ipairs(animsSrc) do
+		local it = makeItem("anim", d)
+		table.insert(Items.anim, it)
+		Index[it.key] = it
+	end
+end
+
+--// ===== OWNERSHIP / AVAILABILITY / EQUIPPED =====
+local OwnCache = {}
+
+-- Returns "yes", "no", or "unknown". Uses the official MarketplaceService check.
+local function ownership(it)
+	if not it.catalog or not it.assetId then
+		return nil
+	end
+	local cached = OwnCache[it.assetId]
+	if cached then
+		return cached
+	end
+	local ok, res = pcall(MarketplaceService.PlayerOwnsAsset, MarketplaceService, LocalPlayer, tonumber(it.assetId))
+	local out = "unknown"
+	if ok and type(res) == "boolean" then
+		out = res and "yes" or "no"
+	end
+	OwnCache[it.assetId] = out
+	return out
+end
+
+-- Returns a status key: ready | placeholder | noId | notOwned | unknown
+local function availability(it)
+	if it.placeholder then
+		return "placeholder"
+	end
+	if it.invalid or not it.assetId then
+		return "noId"
+	end
+	if it.custom then
+		return "unknown"
+	end
+	local own = ownership(it)
+	if own == "no" then
+		return "notOwned"
+	end
+	if own == "unknown" then
+		return "unknown"
+	end
+	return "ready"
+end
+
+-- Reads equipped emotes from the character's HumanoidDescription. Best-effort, returns a list or nil.
+local function readEquipped()
+	local ch = LocalPlayer.Character
+	local hum = ch and ch:FindFirstChildOfClass("Humanoid")
+	if not hum then
+		return nil
+	end
+	local ok, desc = pcall(hum.GetAppliedDescription, hum)
+	if not ok or not desc then
+		return nil
+	end
+	local ok2, list = pcall(desc.GetEquippedEmotes, desc)
+	if not ok2 or type(list) ~= "table" then
+		return nil
+	end
+	return list
+end
+
+local function isEquippedIn(list, it)
+	if not list then
+		return nil
+	end
+	for _, v in pairs(list) do
+		local name, aid
+		if type(v) == "table" then
+			name = v.Name or v.name
+			aid = v.AssetId or v.assetId
+		else
+			name = v
+		end
+		if it.assetId and aid and tostring(aid) == it.assetId then
+			return true
+		end
+		if name and name == it.name.en then
+			return true
+		end
+	end
+	return false
+end
+
+local function thumbUrl(it)
+	if it.thumb then
+		return it.thumb
+	end
+	if it.assetId then
+		return "rbxthumb://type=Asset&id=" .. it.assetId .. "&w=150&h=150"
+	end
+	return nil
+end
+
+--// ===== PLAYBACK ENGINE =====
+local PB = {
+	track = nil,
+	anim = nil,
+	item = nil,
+	status = "idle",
+	busy = false,
+}
+local StatusLabels = {}
+
+local function refreshStatusLabels()
+	local name = PB.item and nameOf(PB.item) or nil
+	for i = #StatusLabels, 1, -1 do
+		local l = StatusLabels[i]
+		if l.Parent then
+			l.Text = T(PB.status) .. (name and ("  ·  " .. name) or "")
+		else
+			table.remove(StatusLabels, i)
+		end
+	end
+end
+
+local function setStatus(s)
+	PB.status = s
+	refreshStatusLabels()
+end
+
+local function getHumanoid()
+	local ch = LocalPlayer.Character
+	return ch and ch:FindFirstChildOfClass("Humanoid") or nil
+end
+
+local function stopTrack()
+	if PB.track then
+		pcall(function()
+			PB.track:Stop(0.15)
+		end)
+	end
+	PlayMaid:Clean()
+	PB.track = nil
+	PB.anim = nil
+end
+
+local function playAssetId(assetId, item)
+	local hum = getHumanoid()
+	if not hum then
+		setStatus("noChar")
+		return false
+	end
+	local animator = hum:FindFirstChildOfClass("Animator")
+	if not animator then
+		animator = Instance.new("Animator")
+		animator.Parent = hum
+	end
+
+	stopTrack()
+	PB.item = item
+	setStatus("loading")
+
+	local anim = Instance.new("Animation")
+	anim.AnimationId = "rbxassetid://" .. assetId
+	local ok, track = pcall(function()
+		return animator:LoadAnimation(anim)
+	end)
+	if not ok or not track then
+		anim:Destroy()
+		setStatus("loadFailed")
+		return false
+	end
+
+	PB.anim = anim
+	PB.track = track
+	PlayMaid:Add(anim)
+	track.Priority = Enum.AnimationPriority.Action
+	track.Looped = Config.loop
+	pcall(function()
+		track:AdjustSpeed(Config.speed)
+	end)
+	PlayMaid:Add(track.Stopped:Connect(function()
+		if PB.track == track then
+			PB.track = nil
+			setStatus("stopped")
+		end
+	end))
+
+	-- Wait briefly for the track to report a length. Zero length means the asset did not load.
+	local t0 = os.clock()
+	while track.Length == 0 and os.clock() - t0 < 3 do
+		task.wait(0.05)
+	end
+	if track.Length == 0 then
+		stopTrack()
+		setStatus("loadFailed")
+		return false
+	end
+
+	pcall(function()
+		track:Play(0.1)
+	end)
+	task.wait(0.1)
+	if track.IsPlaying then
+		setStatus("playing")
+		return true
+	end
+	stopTrack()
+	setStatus("failed")
+	return false
+end
+
+local function recordRecent(it)
+	for i = #Config.recent, 1, -1 do
+		if Config.recent[i] == it.key then
+			table.remove(Config.recent, i)
+		end
+	end
+	table.insert(Config.recent, 1, it.key)
+	while #Config.recent > 30 do
+		table.remove(Config.recent)
+	end
+	scheduleSave()
+end
+
+local function notify(text)
+	-- implemented below; forward-declared for playback use
+end
+
+local playItem -- forward
+local renderView, openDetails, layoutWindow, applyFloat -- forward
+
+playItem = function(it)
+	if PB.busy then
+		notify(T("busy"))
+		return false
+	end
+	local av = availability(it)
+	if av == "placeholder" then
+		notify(T("placeholder"))
+		return false
+	elseif av == "noId" then
+		setStatus("noId")
+		notify(T("noId"))
+		return false
+	elseif av == "notOwned" then
+		setStatus("notOwned")
+		notify(T("notOwned"))
+		return false
+	end
+
+	PB.busy = true
+	local ok, res = pcall(playAssetId, it.assetId, it)
+	PB.busy = false
+	if not ok then
+		setStatus("failed")
+		notify(T("failed"))
+		return false
+	end
+	if res then
+		recordRecent(it)
+		notify(T("playing") .. ": " .. nameOf(it))
+	else
+		notify(T(PB.status))
+	end
+	return res
+end
+
+--// ===== FAVORITES / COLLECTIONS / SEARCH HISTORY =====
+local function isFav(it)
+	return Config.favorites[it.key] == true
+end
+
+local function toggleFav(it)
+	if Config.favorites[it.key] then
+		Config.favorites[it.key] = nil
+	else
+		Config.favorites[it.key] = true
+	end
+	scheduleSave()
+end
+
+local function inCollection(name, key)
+	local list = Config.collections[name]
+	if not list then
+		return false
+	end
+	for _, k in ipairs(list) do
+		if k == key then
+			return true
+		end
+	end
+	return false
+end
+
+local function toggleInCollection(name, key)
+	local list = Config.collections[name]
+	if not list then
+		return
+	end
+	for i = #list, 1, -1 do
+		if list[i] == key then
+			table.remove(list, i)
+			scheduleSave()
+			return false
+		end
+	end
+	table.insert(list, key)
+	scheduleSave()
+	return true
+end
+
+local function pushSearch(text)
+	text = string.gsub(text, "^%s+", "")
+	text = string.gsub(text, "%s+$", "")
+	if text == "" then
+		return
+	end
+	for i = #Config.searches, 1, -1 do
+		if string.lower(Config.searches[i]) == string.lower(text) then
+			table.remove(Config.searches, i)
+		end
+	end
+	table.insert(Config.searches, 1, text)
+	while #Config.searches > 8 do
+		table.remove(Config.searches)
+	end
+	scheduleSave()
+end
+
+--// ===== STATE =====
+local S = {
+	tab = "emotes",
+	query = "",
+	cat = "all",
+	openColl = nil,
+	renderToken = 0,
+	searchToken = 0,
+	searchFocused = false,
+}
+local EquippedList = nil
+
+local function sortItems(list)
+	local mode = Config.sort
+	table.sort(list, function(a, b)
+		if mode == "fav" then
+			local fa, fb = isFav(a), isFav(b)
+			if fa ~= fb then
+				return fa
+			end
+		elseif mode == "cat" then
+			if a.cat ~= b.cat then
+				return a.cat < b.cat
+			end
+		end
+		return string.lower(nameOf(a)) < string.lower(nameOf(b))
+	end)
+end
+
+local function currentItems()
+	local out = {}
+	local q = string.lower(S.query)
+	local function add(it)
+		if not it then
+			return
+		end
+		if q ~= "" and not string.find(it.search, q, 1, true) then
+			return
+		end
+		table.insert(out, it)
+	end
+
+	if S.tab == "emotes" or S.tab == "anims" then
+		local src = S.tab == "emotes" and Items.emote or Items.anim
+		for _, it in ipairs(src) do
+			if S.cat == "all" or it.cat == S.cat then
+				add(it)
+			end
+		end
+		sortItems(out)
+	elseif S.tab == "favs" then
+		for _, list in ipairs({ Items.emote, Items.anim }) do
+			for _, it in ipairs(list) do
+				if isFav(it) and (S.cat == "all" or it.cat == S.cat) then
+					add(it)
+				end
+			end
+		end
+		sortItems(out)
+	elseif S.tab == "recent" then
+		for _, k in ipairs(Config.recent) do
+			add(Index[k])
+		end
+	elseif S.tab == "colls" and S.openColl then
+		for _, k in ipairs(Config.collections[S.openColl] or {}) do
+			local it = Index[k]
+			if it and (S.cat == "all" or it.cat == S.cat) then
+				add(it)
+			end
+		end
+	end
+	return out
+end
+
+--// ===== WINDOW =====
+local Window = new("Frame", {
+	Name = "Window",
+	Size = UDim2.fromOffset(600, 500),
+	Position = UDim2.fromOffset(100, 100),
+	ClipsDescendants = true,
+	Visible = false,
+}, ScreenGui)
+bindNow(Window, "BackgroundColor3", "theme", "bg")
+bindNow(Window, "BackgroundTransparency", "trans")
+corner(Window, UDim.new(0, 18))
+local WindowGradient = new("UIGradient", {
+	Rotation = 90,
+}, Window)
+bindNow(WindowGradient, "Color", "grad")
+rgbStroke(Window, 2)
+local WindowScale = new("UIScale", { Scale = Config.scale }, Window)
+
+-- Header
+local Header = new("Frame", { Size = UDim2.new(1, 0, 0, 52), BackgroundTransparency = 1 }, Window)
+bindNow(Header, "BackgroundColor3", "theme", "panel")
+Header.BackgroundTransparency = 0
+corner(Header, UDim.new(0, 18))
+
+label(Header, {
+	Position = UDim2.fromOffset(14, 6),
+	Size = UDim2.new(1, -170, 0, 22),
+	Text = "ALAWI EMOTE STUDIO",
+	TextSize = 16,
+	Font = Enum.Font.GothamBlack,
+}, nil, "text", true)
+label(Header, {
+	Position = UDim2.fromOffset(14, 28),
+	Size = UDim2.new(1, -170, 0, 16),
+	Text = "مطور علاوي",
+	TextSize = 11,
+	TextColor3 = Palette.sub,
+}, nil, "sub", true)
+
+local function headerButton(iconName, xOff)
+	local b = new("TextButton", {
+		AnchorPoint = Vector2.new(1, 0.5),
+		Position = UDim2.new(1, xOff, 0.5, 0),
+		Size = UDim2.fromOffset(34, 34),
+		Text = "",
+		AutoButtonColor = true,
+	}, Header)
+	corner(b, UDim.new(1, 0))
+	bindNow(b, "BackgroundColor3", "theme", "card")
+	icon(iconName, b, 16)
+	return b
+end
+
+local NavToggleBtn = headerButton("Menu", -128)
+local MinimizeBtn = headerButton("Minimize", -88)
+local CloseBtn = headerButton("Close", -8)
+
+makeDraggable(Header, Window)
+
+-- Nav bar (tabs)
+local NavBar = new("ScrollingFrame", {
+	Size = UDim2.new(1, -16, 0, 36),
+	BackgroundTransparency = 1,
+	ScrollBarThickness = 0,
+	CanvasSize = UDim2.new(0, 0, 0, 0),
+	AutomaticCanvasSize = Enum.AutomaticSize.X,
+	ScrollingDirection = Enum.ScrollingDirection.X,
+}, Window)
+new("UIListLayout", {
+	FillDirection = Enum.FillDirection.Horizontal,
+	Padding = UDim.new(0, 6),
+	SortOrder = Enum.SortOrder.LayoutOrder,
+}, NavBar)
+
+local TABS = {
+	{ key = "emotes", label = "emotes" },
+	{ key = "anims", label = "anims" },
+	{ key = "favs", label = "favs" },
+	{ key = "colls", label = "colls" },
+	{ key = "recent", label = "recent" },
+	{ key = "settings", label = "settings" },
+}
+local TabButtons = {}
+for i, t in ipairs(TABS) do
+	local b = button(NavBar, {
+		Size = UDim2.fromOffset(110, 34),
+		LayoutOrder = i,
+	}, t.label, "card", UDim.new(1, 0))
+	TabButtons[t.key] = b
+end
+-- Tab label keys are "emotes", "anims", etc. in the translation table
+for _, t in ipairs(TABS) do
+	local b = TabButtons[t.key]
+	for i = #Bindings, 1, -1 do
+		if Bindings[i].obj == b and Bindings[i].prop == "Text" then
+			Bindings[i].arg = t.key
+		end
+	end
+	applyBinding({ obj = b, prop = "Text", kind = "text", arg = t.key })
+end
+
+-- Search row
+local SearchRow = new("Frame", { Size = UDim2.new(1, -16, 0, 36), BackgroundTransparency = 1 }, Window)
+local SearchBg = new("Frame", { Size = UDim2.new(1, 0, 1, 0) }, SearchRow)
+corner(SearchBg, UDim.new(1, 0))
+bindNow(SearchBg, "BackgroundColor3", "theme", "panel")
+
+icon("Search", SearchBg, 16, "sub").Position = UDim2.fromOffset(20, 18)
+
+local SearchBox = new("TextBox", {
+	Position = UDim2.fromOffset(40, 0),
+	Size = UDim2.new(1, -80, 1, 0),
+	BackgroundTransparency = 1,
+	Text = "",
+	TextSize = 14,
+	ClearTextOnFocus = false,
+	Font = Enum.Font.Gotham,
+	TextXAlignment = Enum.TextXAlignment.Left,
+}, SearchBg)
+bindNow(SearchBox, "TextColor3", "theme", "text")
+bindNow(SearchBox, "PlaceholderColor3", "theme", "sub")
+bindNow(SearchBox, "PlaceholderText", "text", "search")
+
+local SearchClear = button(SearchBg, {
+	AnchorPoint = Vector2.new(1, 0.5),
+	Position = UDim2.new(1, -6, 0.5, 0),
+	Size = UDim2.fromOffset(26, 26),
+}, nil, "card", UDim.new(1, 0))
+icon("Close", SearchClear, 12, "sub")
+
+-- Chips (categories or search history)
+local ChipBar = new("ScrollingFrame", {
+	Size = UDim2.new(1, -16, 0, 30),
+	BackgroundTransparency = 1,
+	ScrollBarThickness = 0,
+	CanvasSize = UDim2.new(0, 0, 0, 0),
+	AutomaticCanvasSize = Enum.AutomaticSize.X,
+	ScrollingDirection = Enum.ScrollingDirection.X,
+}, Window)
+new("UIListLayout", {
+	FillDirection = Enum.FillDirection.Horizontal,
+	Padding = UDim.new(0, 6),
+	SortOrder = Enum.SortOrder.LayoutOrder,
+}, ChipBar)
+
+-- Content
+local Content = new("ScrollingFrame", {
+	BackgroundTransparency = 0.25,
+	ScrollBarThickness = 4,
+	CanvasSize = UDim2.new(0, 0, 0, 0),
+	AutomaticCanvasSize = Enum.AutomaticSize.Y,
+	ScrollingDirection = Enum.ScrollingDirection.Y,
+}, Window)
+corner(Content, UDim.new(0, 16))
+bindNow(Content, "BackgroundColor3", "theme", "panel")
+new("UIPadding", {
+	PaddingTop = UDim.new(0, 8),
+	PaddingBottom = UDim.new(0, 8),
+	PaddingLeft = UDim.new(0, 8),
+	PaddingRight = UDim.new(0, 8),
+}, Content)
+new("UIListLayout", { Padding = UDim.new(0, 10), SortOrder = Enum.SortOrder.LayoutOrder }, Content)
+
+local ControlArea = new("Frame", {
+	Size = UDim2.new(1, 0, 0, 0),
+	AutomaticSize = Enum.AutomaticSize.Y,
+	BackgroundTransparency = 1,
+	LayoutOrder = 1,
+}, Content)
+new("UIListLayout", { Padding = UDim.new(0, 8), SortOrder = Enum.SortOrder.LayoutOrder }, ControlArea)
+
+local CardsHolder = new("Frame", {
+	Size = UDim2.new(1, 0, 0, 0),
+	AutomaticSize = Enum.AutomaticSize.Y,
+	BackgroundTransparency = 1,
+	LayoutOrder = 2,
+}, Content)
+local GridLayout = new("UIGridLayout", {
+	CellSize = UDim2.fromOffset(160, 178),
+	CellPadding = UDim2.fromOffset(10, 10),
+	SortOrder = Enum.SortOrder.LayoutOrder,
+	Enabled = true,
+}, CardsHolder)
+local ListLayout = new("UIListLayout", {
+	Padding = UDim.new(0, 8),
+	SortOrder = Enum.SortOrder.LayoutOrder,
+	Enabled = false,
+}, CardsHolder)
+
+--// ===== TOAST =====
+local toastRef
+notify = function(text)
+	if toastRef then
+		toastRef:Destroy()
+		toastRef = nil
+	end
+	local vs = Camera.ViewportSize
+	local toast = new("TextLabel", {
+		AnchorPoint = Vector2.new(0.5, 1),
+		Position = UDim2.new(0.5, 0, 1, -18),
+		Size = UDim2.new(0, math.min(440, vs.X - 24), 0, 44),
+		BackgroundTransparency = 0.05,
+		Text = text,
+		TextWrapped = true,
+		TextSize = 13,
+		Font = Enum.Font.GothamMedium,
+		ZIndex = 60,
+	}, ScreenGui)
+	corner(toast, UDim.new(1, 0))
+	bindNow(toast, "BackgroundColor3", "theme", "panel")
+	bindNow(toast, "TextColor3", "theme", "text")
+	toastRef = toast
+	task.delay(2.8, function()
+		if toastRef == toast then
+			toast:Destroy()
+			toastRef = nil
+		end
+	end)
+end
+
+--// ===== THUMB / CARD =====
+local EquipCache = {}
+
+local function favGlyph(btn, it)
+	btn:ClearAllChildren()
+	local on = isFav(it)
+	icon(on and "StarFilled" or "Star", btn, 16, on and "gold" or "text")
+end
+
+local function buildCard(it, order, mode)
+	local H = (mode == "grid") and 178 or ((mode == "compact") and 66 or 116)
+	local card = new("Frame", {
+		LayoutOrder = order,
+		Size = UDim2.new(1, 0, 0, H),
+	}, CardsHolder)
+	corner(card, UDim.new(0, 16))
+	bindNow(card, "BackgroundColor3", "theme", "card")
+
+	local thumbSize
+	if mode == "grid" then
+		thumbSize = UDim2.new(1, -16, 0, 84)
+	elseif mode == "compact" then
+		thumbSize = UDim2.fromOffset(50, 50)
+	else
+		thumbSize = UDim2.fromOffset(96, 96)
+	end
+	local thumb = new("Frame", {
+		Position = UDim2.fromOffset(8, 8),
+		Size = thumbSize,
+		ClipsDescendants = true,
+	}, card)
+	corner(thumb, UDim.new(0, 12))
+	bindNow(thumb, "BackgroundColor3", "theme", "panel")
+
+	local url = thumbUrl(it)
+	if url then
+		local img = new("ImageLabel", {
+			BackgroundTransparency = 1,
+			Size = UDim2.fromScale(1, 1),
+			Image = url,
+			ScaleType = Enum.ScaleType.Crop,
+		}, thumb)
+		corner(img, UDim.new(0, 12))
+	else
+		label(thumb, {
+			Size = UDim2.fromScale(1, 1),
+			TextSize = 10,
+			TextWrapped = true,
+			TextXAlignment = Enum.TextXAlignment.Center,
+		}, "noThumb", "sub", true)
+	end
+
+	local tx0 = (mode == "grid") and 10 or ((mode == "compact") and 66 or 112)
+	local reserve = (mode == "grid") and 0 or 128
+	local nameY = (mode == "grid") and 96 or 8
+	local nameLabel = label(card, {
+		Position = UDim2.fromOffset(tx0, nameY),
+		Size = UDim2.new(1, -(tx0 + reserve + 8), 0, 20),
+		Text = nameOf(it),
+		TextSize = 14,
+		Font = Enum.Font.GothamBold,
+		TextTruncate = Enum.TextTruncate.AtEnd,
+	}, nil, "text")
+	nameLabel.TextXAlignment = Enum.TextXAlignment.Left
+
+	local av = availability(it)
+	local equipped = EquipCache[it.key]
+	local statusText = T("cat_" .. it.cat) .. "  ·  " .. T(av)
+	if equipped then
+		statusText = statusText .. "  ·  " .. T("equipped")
+	end
+	local statusLabel = label(card, {
+		Position = (mode == "grid") and UDim2.fromOffset(10, 116) or UDim2.fromOffset(tx0, 30),
+		Size = UDim2.new(1, -(tx0 + reserve + 8), 0, 16),
+		Text = statusText,
+		TextSize = 11,
+		TextTruncate = Enum.TextTruncate.AtEnd,
+	}, nil, (av == "ready") and "sub" or "gold")
+	statusLabel.TextXAlignment = Enum.TextXAlignment.Left
+
+	if mode == "detailed" then
+		label(card, {
+			Position = UDim2.fromOffset(tx0, 50),
+			Size = UDim2.new(1, -(tx0 + reserve + 8), 0, 40),
+			Text = descOf(it),
+			TextSize = 11,
+			TextTruncate = Enum.TextTruncate.AtEnd,
+		}, nil, "sub")
+	end
+
+	local row
+	if mode == "grid" then
+		row = new("Frame", {
+			Position = UDim2.fromOffset(8, 140),
+			Size = UDim2.new(1, -16, 0, 34),
+			BackgroundTransparency = 1,
+		}, card)
+	else
+		row = new("Frame", {
+			AnchorPoint = Vector2.new(1, 0.5),
+			Position = UDim2.new(1, -8, 0.5, 0),
+			Size = UDim2.fromOffset(116, 34),
+			BackgroundTransparency = 1,
+		}, card)
+	end
+
+	local playBtn = button(row, {
+		Size = UDim2.new(1, -78, 1, 0),
+	}, (mode == "grid") and "play" or nil, "accent")
+	if mode ~= "grid" then
+		icon("Play", playBtn, 14)
+	end
+	playBtn.Activated:Connect(function()
+		playItem(it)
+	end)
+
+	local favBtn = button(row, {
+		Position = UDim2.new(1, -74, 0, 0),
+		Size = UDim2.fromOffset(34, 34),
+	}, nil, "panel", UDim.new(1, 0))
+	favGlyph(favBtn, it)
+	favBtn.Activated:Connect(function()
+		toggleFav(it)
+		if S.tab == "favs" then
+			renderView()
+		else
+			favGlyph(favBtn, it)
+		end
+	end)
+
+	local infoBtn = button(row, {
+		Position = UDim2.new(1, -36, 0, 0),
+		Size = UDim2.fromOffset(34, 34),
+	}, nil, "panel", UDim.new(1, 0))
+	icon("Info", infoBtn, 16)
+	infoBtn.Activated:Connect(function()
+		openDetails(it)
+	end)
+end
+
+--// ===== DETAILS POPUP =====
+function openDetails(it)
+	local vs = Camera.ViewportSize
+	local dim = new("TextButton", {
+		Size = UDim2.fromScale(1, 1),
+		BackgroundColor3 = Color3.new(0, 0, 0),
+		BackgroundTransparency = 0.45,
+		Text = "",
+		AutoButtonColor = false,
+		ZIndex = 40,
+	}, ScreenGui)
+
+	local box = new("ScrollingFrame", {
+		AnchorPoint = Vector2.new(0.5, 0.5),
+		Position = UDim2.fromScale(0.5, 0.5),
+		Size = UDim2.fromOffset(math.min(400, vs.X - 24), math.min(500, vs.Y - 40)),
+		Active = true,
+		ScrollBarThickness = 3,
+		CanvasSize = UDim2.new(0, 0, 0, 0),
+		AutomaticCanvasSize = Enum.AutomaticSize.Y,
+		ZIndex = 41,
+	}, ScreenGui)
+	corner(box, UDim.new(0, 18))
+	bindNow(box, "BackgroundColor3", "theme", "bg")
+	new("UIPadding", { PaddingTop = UDim.new(0, 14), PaddingBottom = UDim.new(0, 14), PaddingLeft = UDim.new(0, 14), PaddingRight = UDim.new(0, 14) }, box)
+	new("UIListLayout", { Padding = UDim.new(0, 8), SortOrder = Enum.SortOrder.LayoutOrder }, box)
+
+	local function dimOnClose()
+		dim:Destroy()
+		box:Destroy()
+	end
+
+	dim.Activated:Connect(dimOnClose)
+
+	local url = thumbUrl(it)
+	local thumbFrame = new("Frame", { Size = UDim2.new(1, 0, 0, 150), LayoutOrder = 1 }, box)
+	corner(thumbFrame, UDim.new(0, 14))
+	bindNow(thumbFrame, "BackgroundColor3", "theme", "panel")
+	if url then
+		local img = new("ImageLabel", { BackgroundTransparency = 1, Size = UDim2.fromScale(1, 1), Image = url, ScaleType = Enum.ScaleType.Crop }, thumbFrame)
+		corner(img, UDim.new(0, 14))
+	else
+		label(thumbFrame, { Size = UDim2.fromScale(1, 1), TextXAlignment = Enum.TextXAlignment.Center }, "noThumb", "sub", true)
+	end
+
+	label(box, { Size = UDim2.new(1, 0, 0, 24), Text = nameOf(it), TextSize = 18, Font = Enum.Font.GothamBlack, LayoutOrder = 2 }, nil, "text")
+	label(box, { Size = UDim2.new(1, 0, 0, 18), Text = T("cat_" .. it.cat), TextSize = 12, LayoutOrder = 3 }, nil, "sub")
+	label(box, { Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, Text = descOf(it), TextSize = 13, LayoutOrder = 4 }, nil, "text")
+
+	local own = ownership(it)
+	local ownKey = (own == "yes" and "owned") or (own == "no" and "notOwned") or (it.catalog and "unknown") or "ready"
+	local eqKey = "unknown"
+	local eqResult = isEquippedIn(readEquipped(), it)
+	if eqResult == true then
+		eqKey = "equipped"
+	elseif eqResult == false then
+		eqKey = "notEquipped"
+	end
+
+	label(box, { Size = UDim2.new(1, 0, 0, 18), Text = T("assetId") .. ": " .. (it.assetId or T("notSet")), TextSize = 12, LayoutOrder = 5 }, nil, it.assetId and "text" or "gold")
+	label(box, { Size = UDim2.new(1, 0, 0, 18), Text = T(ownKey), TextSize = 12, LayoutOrder = 6 }, nil, "sub")
+	label(box, { Size = UDim2.new(1, 0, 0, 18), Text = T(eqKey), TextSize = 12, LayoutOrder = 7 }, nil, "sub")
+
+	local playRow = new("Frame", { Size = UDim2.new(1, 0, 0, 40), BackgroundTransparency = 1, LayoutOrder = 8 }, box)
+	local pl = button(playRow, { Size = UDim2.new(0.66, -4, 1, 0) }, "play", "accent")
+	pl.Activated:Connect(function()
+		playItem(it)
+	end)
+	local fv = button(playRow, { Position = UDim2.new(0.66, 4, 0, 0), Size = UDim2.new(0.34, -4, 1, 0) }, nil, "panel")
+	favGlyph(fv, it)
+	fv.Activated:Connect(function()
+		toggleFav(it)
+		favGlyph(fv, it)
+	end)
+
+	-- Collections toggles
+	label(box, { Size = UDim2.new(1, 0, 0, 20), Text = T("collections"), TextSize = 14, Font = Enum.Font.GothamBold, LayoutOrder = 9 }, nil, "accent")
+	local names = {}
+	for name in pairs(Config.collections) do
+		table.insert(names, name)
+	end
+	table.sort(names)
+	if #names == 0 then
+		label(box, { Size = UDim2.new(1, 0, 0, 18), TextSize = 12, LayoutOrder = 10 }, "emptyColl", "sub")
+	end
+	for i, name in ipairs(names) do
+		local b = button(box, { Size = UDim2.new(1, 0, 0, 34), LayoutOrder = 10 + i }, nil, "card")
+		local function paint()
+			b.Text = (inCollection(name, it.key) and "✔  " or "+  ") .. name
+		end
+		paint()
+		b.Activated:Connect(function()
+			toggleInCollection(name, it.key)
+			paint()
+		end)
+	end
+
+	local close = button(box, { Size = UDim2.new(1, 0, 0, 38), LayoutOrder = 999 }, "close", "accent")
+	close.Activated:Connect(dimOnClose)
+end
+
+--// ===== CONTROL PANELS =====
+local function sectionTitle(parent, key, order)
+	label(parent, { Size = UDim2.new(1, 0, 0, 22), TextSize = 15, Font = Enum.Font.GothamBold, LayoutOrder = order or 0 }, key, "accent")
+end
+
+local function panel(parent, height, order)
+	local f = new("Frame", { Size = UDim2.new(1, 0, 0, height), LayoutOrder = order or 0 }, parent)
+	corner(f, UDim.new(0, 14))
+	bindNow(f, "BackgroundColor3", "theme", "card")
+	return f
+end
+
+local function buildAnimControls(parent)
+	local box = panel(parent, 0, 1)
+	box.AutomaticSize = Enum.AutomaticSize.Y
+	new("UIPadding", { PaddingTop = UDim.new(0, 10), PaddingBottom = UDim.new(0, 10), PaddingLeft = UDim.new(0, 12), PaddingRight = UDim.new(0, 12) }, box)
+	new("UIListLayout", { Padding = UDim.new(0, 8), SortOrder = Enum.SortOrder.LayoutOrder }, box)
+
+	local status = label(box, { Size = UDim2.new(1, 0, 0, 20), Text = "", TextSize = 13, LayoutOrder = 1 }, nil, "text")
+	table.insert(StatusLabels, status)
+	refreshStatusLabels()
+
+	local row = new("Frame", { Size = UDim2.new(1, 0, 0, 36), BackgroundTransparency = 1, LayoutOrder = 2 }, box)
+	new("UIListLayout", { FillDirection = Enum.FillDirection.Horizontal, Padding = UDim.new(0, 6) }, row)
+	local function rowBtn(textKey, fn, role)
+		local b = button(row, { Size = UDim2.new(0.33, -4, 1, 0) }, textKey, role or "card")
+		b.Activated:Connect(fn)
+		return b
+	end
+	rowBtn("play", function()
+		if PB.item then
+			playItem(PB.item)
+		else
+			notify(T("emptyList"))
+		end
+	end, "accent")
+	rowBtn("stop", function()
+		stopTrack()
+		setStatus("stopped")
+	end)
+	rowBtn("restart", function()
+		if PB.item then
+			playItem(PB.item)
+		end
+	end)
+
+	local speedRow = new("Frame", { Size = UDim2.new(1, 0, 0, 36), BackgroundTransparency = 1, LayoutOrder = 3 }, box)
+	label(speedRow, { Size = UDim2.new(0.4, 0, 1, 0), TextSize = 13 }, "speed", "text")
+	local spMinus = button(speedRow, { AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -92, 0.5, 0), Size = UDim2.fromOffset(34, 34) }, nil, "panel", UDim.new(1, 0))
+	icon("Minus", spMinus, 14)
+	local spVal = label(speedRow, { AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -46, 0.5, 0), Size = UDim2.fromOffset(44, 20), TextSize = 13, Text = string.format("%.2f", Config.speed), TextXAlignment = Enum.TextXAlignment.Center }, nil, "text", true)
+	local spPlus = button(speedRow, { AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, 0, 0.5, 0), Size = UDim2.fromOffset(34, 34) }, nil, "panel", UDim.new(1, 0))
+	icon("Plus", spPlus, 14)
+	local function setSpeed(d)
+		Config.speed = math.clamp(math.floor((Config.speed + d) * 4 + 0.5) / 4, 0.25, 2)
+		spVal.Text = string.format("%.2f", Config.speed)
+		if PB.track then
+			pcall(function()
+				PB.track:AdjustSpeed(Config.speed)
+			end)
+		end
+		scheduleSave()
+	end
+	spMinus.Activated:Connect(function()
+		setSpeed(-0.25)
+	end)
+	spPlus.Activated:Connect(function()
+		setSpeed(0.25)
+	end)
+
+	local optRow = new("Frame", { Size = UDim2.new(1, 0, 0, 36), BackgroundTransparency = 1, LayoutOrder = 4 }, box)
+	new("UIListLayout", { FillDirection = Enum.FillDirection.Horizontal, Padding = UDim.new(0, 6) }, optRow)
+	local loopBtn = button(optRow, { Size = UDim2.new(0.5, -3, 1, 0) }, nil, "card")
+	local function paintLoop()
+		loopBtn.Text = T("loop") .. ": " .. T(Config.loop and "on" or "off")
+	end
+	paintLoop()
+	loopBtn.Activated:Connect(function()
+		Config.loop = not Config.loop
+		if PB.track then
+			PB.track.Looped = Config.loop
+		end
+		paintLoop()
+		scheduleSave()
+	end)
+	local stopBtn = button(optRow, { Size = UDim2.new(0.5, -3, 1, 0) }, nil, "card")
+	local function paintStop()
+		stopBtn.Text = T("autoStop") .. ": " .. T(Config.autoStop and "on" or "off")
+	end
+	paintStop()
+	stopBtn.Activated:Connect(function()
+		Config.autoStop = not Config.autoStop
+		paintStop()
+		scheduleSave()
+	end)
+
+	local idRow = new("Frame", { Size = UDim2.new(1, 0, 0, 40), BackgroundTransparency = 1, LayoutOrder = 5 }, box)
+	local idBg = new("Frame", { Size = UDim2.new(1, -90, 1, 0) }, idRow)
+	corner(idBg, UDim.new(1, 0))
+	bindNow(idBg, "BackgroundColor3", "theme", "panel")
+	local idBox = new("TextBox", {
+		Position = UDim2.fromOffset(14, 0),
+		Size = UDim2.new(1, -28, 1, 0),
+		BackgroundTransparency = 1,
+		Text = "",
+		TextSize = 13,
+		ClearTextOnFocus = false,
+		Font = Enum.Font.Gotham,
+		TextXAlignment = Enum.TextXAlignment.Left,
+	}, idBg)
+	bindNow(idBox, "TextColor3", "theme", "text")
+	bindNow(idBox, "PlaceholderColor3", "theme", "sub")
+	bindNow(idBox, "PlaceholderText", "text", "customId")
+	local idPlay = button(idRow, { AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, 0, 0, 0), Size = UDim2.new(0, 84, 1, 0) }, "play", "accent", UDim.new(1, 0))
+	idPlay.Activated:Connect(function()
+		local digits = string.match(idBox.Text, "^%s*(%d+)%s*$")
+		if not digits or #digits > 20 then
+			notify(T("invalidId"))
+			return
+		end
+		playItem({
+			kind = "anim",
+			id = digits,
+			key = "custom:" .. digits,
+			name = { en = "Custom " .. digits, ar = "معرّف مخصص " .. digits },
+			desc = { en = "", ar = "" },
+			cat = "Idle",
+			assetId = digits,
+			custom = true,
+			placeholder = false,
+			invalid = false,
+			catalog = false,
+			search = "",
+		})
+	end)
+	local hint = label(box, { Size = UDim2.new(1, 0, 0, 16), TextSize = 11, LayoutOrder = 6 }, "customHint", "sub")
+	hint.TextXAlignment = Enum.TextXAlignment.Left
+end
+
+local function buildCollectionControls(parent)
+	local bar = new("Frame", { Size = UDim2.new(1, 0, 0, 40), BackgroundTransparency = 1, LayoutOrder = 1 }, parent)
+	local nameBg = new("Frame", { Size = UDim2.new(1, -90, 1, 0) }, bar)
+	corner(nameBg, UDim.new(1, 0))
+	bindNow(nameBg, "BackgroundColor3", "theme", "panel")
+	local nameBox = new("TextBox", {
+		Position = UDim2.fromOffset(14, 0),
+		Size = UDim2.new(1, -28, 1, 0),
+		BackgroundTransparency = 1,
+		Text = "",
+		TextSize = 13,
+		ClearTextOnFocus = false,
+		Font = Enum.Font.Gotham,
+		TextXAlignment = Enum.TextXAlignment.Left,
+	}, nameBg)
+	bindNow(nameBox, "TextColor3", "theme", "text")
+	bindNow(nameBox, "PlaceholderColor3", "theme", "sub")
+	bindNow(nameBox, "PlaceholderText", "text", "newColl")
+	local createBtn = button(bar, { AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, 0, 0, 0), Size = UDim2.new(0, 84, 1, 0) }, "create", "accent", UDim.new(1, 0))
+	createBtn.Activated:Connect(function()
+		local n = string.gsub(nameBox.Text, "^%s+", "")
+		n = string.gsub(n, "%s+$", "")
+		if n == "" or Config.collections[n] then
+			notify(T("invalidValue"))
+			return
+		end
+		Config.collections[n] = {}
+		scheduleSave()
+		renderView()
+	end)
+
+	if S.openColl then
+		local back = button(parent, { Size = UDim2.new(1, 0, 0, 36), LayoutOrder = 2 }, "back", "card")
+		back.Activated:Connect(function()
+			S.openColl = nil
+			renderView()
+		end)
+		return
+	end
+
+	local names = {}
+	for n in pairs(Config.collections) do
+		table.insert(names, n)
+	end
+	table.sort(names)
+	if #names == 0 then
+		label(parent, { Size = UDim2.new(1, 0, 0, 40), TextWrapped = true, LayoutOrder = 2, TextXAlignment = Enum.TextXAlignment.Center }, "emptyColl", "sub", true)
+	end
+	for i, n in ipairs(names) do
+		local row = new("Frame", { Size = UDim2.new(1, 0, 0, 44), LayoutOrder = 10 + i, BackgroundTransparency = 1 }, parent)
+		local open = button(row, { Size = UDim2.new(1, -90, 1, 0) }, nil, "card")
+		open.Text = n .. "  (" .. tostring(#Config.collections[n]) .. ")"
+		open.Activated:Connect(function()
+			S.openColl = n
+			renderView()
+		end)
+		local del = button(row, { AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, 0, 0, 0), Size = UDim2.new(0, 84, 1, 0) }, "delete", "panel", UDim.new(1, 0))
+		del.Activated:Connect(function()
+			Config.collections[n] = nil
+			if S.openColl == n then
+				S.openColl = nil
+			end
+			scheduleSave()
+			renderView()
+		end)
+	end
+end
+
+local function sectionRowFrame(parent, order)
+	return new("Frame", { Size = UDim2.new(1, 0, 0, 40), BackgroundTransparency = 1, LayoutOrder = order or 0 }, parent)
+end
+
+local applyAll -- forward
+
+local function choiceRow(parent, labelKey, opts, getv, setv, order)
+	local row = sectionRowFrame(parent, order)
+	label(row, { Size = UDim2.new(0.5, 0, 1, 0), TextSize = 13 }, labelKey, "text")
+	local function idx()
+		for i, o in ipairs(opts) do
+			if o[1] == getv() then
+				return i
+			end
+		end
+		return 1
+	end
+	local b = button(row, { AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, 0, 0.5, 0), Size = UDim2.new(0.42, 0, 0, 32) }, nil, "card")
+	local function paint()
+		b.Text = T(opts[idx()][2])
+	end
+	paint()
+	b.Activated:Connect(function()
+		local nxt = idx() % #opts + 1
+		setv(opts[nxt][1])
+		applyAll()
+	end)
+	return row
+end
+
+local function stepRow(parent, labelKey, getv, setv, mn, mx, step, order)
+	local row = sectionRowFrame(parent, order)
+	label(row, { Size = UDim2.new(0.5, 0, 1, 0), TextSize = 13 }, labelKey, "text")
+	local minus = button(row, { AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -96, 0.5, 0), Size = UDim2.fromOffset(32, 32) }, nil, "panel", UDim.new(1, 0))
+	icon("Minus", minus, 14)
+	local val = label(row, { AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -52, 0.5, 0), Size = UDim2.fromOffset(44, 20), TextSize = 13, TextXAlignment = Enum.TextXAlignment.Center }, nil, "text", true)
+	local plus = button(row, { AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, 0, 0.5, 0), Size = UDim2.fromOffset(32, 32) }, nil, "panel", UDim.new(1, 0))
+	icon("Plus", plus, 14)
+	local function show()
+		val.Text = string.format("%.2f", getv())
+	end
+	show()
+	local function bump(d)
+		local v = math.clamp(getv() + d * step, mn, mx)
+		v = math.floor(v / step + 0.5) * step
+		setv(v)
+		applyAll()
+	end
+	minus.Activated:Connect(function()
+		bump(-1)
+	end)
+	plus.Activated:Connect(function()
+		bump(1)
+	end)
+	return row
+end
+
+local function hexRow(parent, key, order)
+	local row = sectionRowFrame(parent, order)
+	label(row, { Size = UDim2.new(0.4, 0, 1, 0), TextSize = 13, Text = key }, nil, "text")
+	local bg = new("Frame", { AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, 0, 0.5, 0), Size = UDim2.new(0.55, 0, 0, 32) }, row)
+	corner(bg, UDim.new(1, 0))
+	bindNow(bg, "BackgroundColor3", "theme", "panel")
+	local tb = new("TextBox", {
+		Position = UDim2.fromOffset(12, 0),
+		Size = UDim2.new(1, -24, 1, 0),
+		BackgroundTransparency = 1,
+		Text = Config.custom[key] or "",
+		TextSize = 13,
+		ClearTextOnFocus = false,
+		Font = Enum.Font.Code,
+	}, bg)
+	bindNow(tb, "TextColor3", "theme", "text")
+	tb.FocusLost:Connect(function()
+		local c = hexToColor(tb.Text)
+		if not c then
+			notify(T("invalidValue"))
+			tb.Text = Config.custom[key]
+			return
+		end
+		Config.custom[key] = colorToHex(c)
+		tb.Text = Config.custom[key]
+		if Config.theme == "Custom Theme" then
+			applyAll()
+		end
+		scheduleSave()
+	end)
+	return row
+end
+
+local function rgbRow(parent, order)
+	local row = sectionRowFrame(parent, order)
+	label(row, { Size = UDim2.new(0.4, 0, 1, 0), TextSize = 13, Text = "RGB" }, nil, "text")
+	local base = hexToColor(Config.custom.accent) or Palette.accent
+	local vals = { math.floor(base.R * 255 + 0.5), math.floor(base.G * 255 + 0.5), math.floor(base.B * 255 + 0.5) }
+	local boxes = {}
+	for i = 1, 3 do
+		local bg = new("Frame", { AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -((3 - i) * 54), 0.5, 0), Size = UDim2.fromOffset(48, 32) }, row)
+		corner(bg, UDim.new(1, 0))
+		bindNow(bg, "BackgroundColor3", "theme", "panel")
+		local tb = new("TextBox", { Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1, Text = tostring(vals[i]), TextSize = 12, ClearTextOnFocus = false, Font = Enum.Font.Code }, bg)
+		bindNow(tb, "TextColor3", "theme", "text")
+		boxes[i] = tb
+		tb.FocusLost:Connect(function()
+			local n = tonumber(tb.Text)
+			if not n then
+				tb.Text = tostring(vals[i])
+				return
+			end
+			vals[i] = math.clamp(math.floor(n), 0, 255)
+			tb.Text = tostring(vals[i])
+			local hex = string.format("%02X%02X%02X", vals[1], vals[2], vals[3])
+			Config.custom.accent = hex
+			Config.custom.border = hex
+			if Config.theme == "Custom Theme" then
+				applyAll()
+			end
+			scheduleSave()
+		end)
+	end
+	return row
+end
+
+local function buildSettings(parent)
+	-- Appearance
+	sectionTitle(parent, "appearance", 1)
+	local themeGrid = new("Frame", { Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, BackgroundTransparency = 1, LayoutOrder = 2 }, parent)
+	new("UIGridLayout", { CellSize = UDim2.new(0.31, 0, 0, 32), CellPadding = UDim2.new(0.02, 0, 0, 6), SortOrder = Enum.SortOrder.LayoutOrder }, themeGrid)
+	for i, name in ipairs(THEME_NAMES) do
+		local b = new("TextButton", {
+			Text = name,
+			TextSize = 11,
+			Font = Enum.Font.GothamMedium,
+			LayoutOrder = i,
+			AutoButtonColor = true,
+			BorderSizePixel = 0,
+		}, themeGrid)
+		corner(b, UDim.new(1, 0))
+		bindNow(b, "BackgroundColor3", "theme", (Config.theme == name) and "accent" or "card")
+		bindNow(b, "TextColor3", "theme", "text")
+		b.Activated:Connect(function()
+			Config.theme = name
+			applyAll()
+		end)
+	end
+	if Config.theme == "Custom Theme" then
+		sectionTitle(parent, "theme", 3)
+		for i, k in ipairs({ "bg", "panel", "card", "accent", "text", "sub", "gold", "border" }) do
+			hexRow(parent, k, 3 + i)
+		end
+		rgbRow(parent, 20)
+	end
+	stepRow(parent, "transparency", function() return Config.transparency end, function(v) Config.transparency = math.clamp(v, 0, 0.6) end, 0, 0.6, 0.05, 21)
+	choiceRow(parent, "gradient", { { true, "on" }, { false, "off" } }, function() return Config.gradient end, function(v) Config.gradient = v end, 22)
+	choiceRow(parent, "rgb", { { true, "on" }, { false, "off" } }, function() return Config.rgb end, function(v) Config.rgb = v end, 23)
+	choiceRow(parent, "rgbSpeed", { { 0.5, "0.5x" }, { 1, "1x" }, { 2, "2x" }, { 3, "3x" } }, function() return Config.rgbSpeed end, function(v) Config.rgbSpeed = v end, 24)
+
+	-- Interface
+	sectionTitle(parent, "interface", 30)
+	stepRow(parent, "scale", function() return Config.scale end, function(v) Config.scale = math.clamp(v, 0.7, 1.3) end, 0.7, 1.3, 0.05, 31)
+	choiceRow(parent, "layout", { { "auto", "auto" }, { "phone", "phone" }, { "tablet", "tablet" }, { "pc", "pc" } }, function() return Config.layout end, function(v) Config.layout = v end, 32)
+	stepRow(parent, "floatTrans", function() return Config.floatTrans end, function(v) Config.floatTrans = math.clamp(v, 0, 0.8) end, 0, 0.8, 0.05, 33)
+	choiceRow(parent, "navToggle", { { false, "on" }, { true, "off" } }, function() return Config.navCollapsed end, function(v) Config.navCollapsed = v end, 34)
+	local resetFloat = button(parent, { Size = UDim2.new(1, 0, 0, 36), LayoutOrder = 35 }, "resetFloat", "card")
+	resetFloat.Activated:Connect(function()
+		Config.floatX, Config.floatY = nil, nil
+		applyAll()
+	end)
+
+	-- Animations
+	sectionTitle(parent, "animations", 40)
+	stepRow(parent, "speed", function() return Config.speed end, function(v) Config.speed = math.clamp(v, 0.25, 2) end, 0.25, 2, 0.25, 41)
+	choiceRow(parent, "loop", { { true, "on" }, { false, "off" } }, function() return Config.loop end, function(v) Config.loop = v end, 42)
+	choiceRow(parent, "autoStop", { { true, "on" }, { false, "off" } }, function() return Config.autoStop end, function(v) Config.autoStop = v end, 43)
+
+	-- Library
+	sectionTitle(parent, "library", 50)
+	choiceRow(parent, "sort", { { "name", "sortName" }, { "cat", "sortCat" }, { "fav", "sortFav" } }, function() return Config.sort end, function(v) Config.sort = v end, 51)
+	choiceRow(parent, "displayMode", { { "grid", "grid" }, { "compact", "compact" }, { "detailed", "detailed" } }, function() return Config.displayMode end, function(v) Config.displayMode = v end, 52)
+
+	-- Language
+	sectionTitle(parent, "language", 60)
+	local langGrid = new("Frame", { Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, BackgroundTransparency = 1, LayoutOrder = 61 }, parent)
+	new("UIGridLayout", { CellSize = UDim2.new(0.48, 0, 0, 34), CellPadding = UDim2.new(0.02, 0, 0, 6), SortOrder = Enum.SortOrder.LayoutOrder }, langGrid)
+	for i, pair in ipairs(LANG_NAMES) do
+		local code, native = pair[1], pair[2]
+		local b = new("TextButton", { Text = native, TextSize = 13, Font = Enum.Font.GothamMedium, LayoutOrder = i, AutoButtonColor = true, BorderSizePixel = 0 }, langGrid)
+		corner(b, UDim.new(1, 0))
+		bindNow(b, "BackgroundColor3", "theme", (Config.lang == code) and "accent" or "card")
+		bindNow(b, "TextColor3", "theme", "text")
+		b.Activated:Connect(function()
+			Config.lang = code
+			applyAll()
+		end)
+	end
+
+	-- Performance
+	sectionTitle(parent, "performance", 70)
+	choiceRow(parent, "reduceFx", { { true, "on" }, { false, "off" } }, function() return Config.reduceFx == true end, function(v)
+		Config.reduceFx = v
+		Config.rgb = not v
+		Config.gradient = not v
+	end, 71)
+	choiceRow(parent, "persist", { { true, "on" }, { false, "off" } }, function() return Config.persist end, function(v) Config.persist = v end, 72)
+	local saveBtn = button(parent, { Size = UDim2.new(1, 0, 0, 36), LayoutOrder = 73 }, "save", "accent")
+	saveBtn.Activated:Connect(function()
+		if canFS and Config.persist then
+			local ok, json = pcall(HttpService.JSONEncode, HttpService, Config)
+			if ok then
+				pcall(writefile, SAVE_FILE, json)
+				notify(T("save") .. " ✓")
+			end
+		else
+			notify(T("invalidValue"))
+		end
+	end)
+	local clearBtn = button(parent, { Size = UDim2.new(1, 0, 0, 36), LayoutOrder = 74 }, "clear", "card")
+	clearBtn.Activated:Connect(function()
+		Config.recent = {}
+		scheduleSave()
+		applyAll()
+	end)
+	local resetBtn = button(parent, { Size = UDim2.new(1, 0, 0, 36), LayoutOrder = 75 }, "reset", "panel")
+	resetBtn.Activated:Connect(function()
+		local keepLang = Config.lang
+		local keepFav = Config.favorites
+		local keepColl = Config.collections
+		Config = deepCopy(DEFAULT_CONFIG)
+		Config.lang = keepLang
+		Config.favorites = keepFav
+		Config.collections = keepColl
+		applyAll()
+	end)
+end
+
+--// ===== CHIPS =====
+local function buildChips()
+	clearFrame(ChipBar)
+	local showCats = S.tab == "emotes" or S.tab == "anims" or S.tab == "favs"
+	local showSearch = S.searchFocused and S.query == "" and #Config.searches > 0
+	ChipBar.Visible = showCats or showSearch
+	if showSearch then
+		for i, s in ipairs(Config.searches) do
+			local c = button(ChipBar, { Size = UDim2.fromOffset(math.max(70, #s * 9 + 24), 26), LayoutOrder = i }, nil, "card", UDim.new(1, 0))
+			c.Text = s
+			c.Activated:Connect(function()
+				SearchBox.Text = s
+			end)
+		end
+		return
+	end
+	if not showCats then
+		return
+	end
+	local list = { "all" }
+	for _, c in ipairs(CATS) do
+		table.insert(list, "cat_" .. c)
+	end
+	for i, key in ipairs(list) do
+		local value = (key == "all") and "all" or string.sub(key, 5)
+		local c = button(ChipBar, { Size = UDim2.fromOffset(92, 26), LayoutOrder = i }, key == "all" and "all" or key, (S.cat == value) and "accent" or "card", UDim.new(1, 0))
+		c.Activated:Connect(function()
+			S.cat = value
+			renderView()
+		end)
+	end
+end
+
+--// ===== TABS =====
+local function updateTabs()
+	for key, b in pairs(TabButtons) do
+		b.BackgroundColor3 = (key == S.tab) and Palette.accent or Palette.card
+	end
+	for key, b in pairs(TabButtons) do
+		if key == S.tab then
+			b.BackgroundColor3 = Palette.accent
+		end
+	end
+end
+
+--// ===== LAYOUT (inner) =====
+local navHidden = Config.navCollapsed
+
+local function layoutInner()
+	local y = 58
+	NavBar.Visible = not navHidden
+	SearchRow.Visible = not navHidden
+	if not navHidden then
+		NavBar.Position = UDim2.fromOffset(8, y)
+		y += 42
+		SearchRow.Position = UDim2.fromOffset(8, y)
+		y += 42
+	end
+	local chipsShown = ChipBar.Visible
+	ChipBar.Position = UDim2.fromOffset(8, y)
+	if chipsShown then
+		y += 36
+	end
+	Content.Position = UDim2.fromOffset(8, y)
+	Content.Size = UDim2.new(1, -16, 1, -(y + 8))
+	ControlArea.LayoutOrder = 1
+	CardsHolder.LayoutOrder = 2
+end
+
+local function setCardLayout()
+	local grid = Config.displayMode == "grid"
+	GridLayout.Enabled = grid
+	ListLayout.Enabled = not grid
+	if grid then
+		local w = Content.AbsoluteSize.X - 16
+		local cols = (w < 360) and 1 or ((w < 640) and 2 or 3)
+		local cellW = math.max(120, math.floor((w - (cols - 1) * 10) / cols))
+		GridLayout.CellSize = UDim2.fromOffset(cellW, 178)
+	end
+	return Config.displayMode
+end
+
+--// ===== VIEW RENDER =====
+function renderView()
+	S.renderToken += 1
+	local my = S.renderToken
+	clearFrame(ControlArea)
+	clearFrame(CardsHolder)
+	updateTabs()
+	buildChips()
+	layoutInner()
+
+	if S.tab == "anims" then
+		buildAnimControls(ControlArea)
+	elseif S.tab == "colls" then
+		buildCollectionControls(ControlArea)
+	elseif S.tab == "settings" then
+		buildSettings(ControlArea)
+		CardsHolder.Visible = false
+		return
+	end
+	CardsHolder.Visible = true
+
+	if S.tab == "recent" then
+		local bar = new("Frame", { Size = UDim2.new(1, 0, 0, 36), BackgroundTransparency = 1, LayoutOrder = 1 }, ControlArea)
+		local clr = button(bar, { AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, 0, 0.5, 0), Size = UDim2.fromOffset(100, 32) }, "clear", "panel", UDim.new(1, 0))
+		clr.Activated:Connect(function()
+			Config.recent = {}
+			scheduleSave()
+			renderView()
+		end)
+	end
+
+	local mode = setCardLayout()
+	local items = currentItems()
+	EquipCache = {}
+	local equippedList = readEquipped()
+	for _, it in ipairs(items) do
+		if it.kind == "emote" and isEquippedIn(equippedList, it) then
+			EquipCache[it.key] = true
+		end
+	end
+
+	if #items == 0 then
+		local msg = "noResults"
+		if S.query == "" then
+			if S.tab == "favs" then
+				msg = "emptyFavs"
+			elseif S.tab == "recent" then
+				msg = "emptyRecent"
+			elseif S.tab == "colls" then
+				msg = "emptyColl"
+			elseif S.tab == "emotes" or S.tab == "anims" then
+				msg = "emptyList"
+			end
+		end
+		label(CardsHolder, { Size = UDim2.new(1, 0, 0, 80), TextWrapped = true, TextXAlignment = Enum.TextXAlignment.Center, LayoutOrder = 1 }, msg, "sub", true)
+		return
+	end
+
+	task.spawn(function()
+		for i, it in ipairs(items) do
+			if my ~= S.renderToken then
+				return
+			end
+			buildCard(it, i, mode)
+			if i % 12 == 0 then
+				task.wait()
+			end
+		end
+	end)
+end
+
+--// ===== APPLY ALL (theme, language, settings change) =====
+applyAll = function()
+	buildPalette()
+	Config.lang = LANG[Config.lang] and Config.lang or "en"
+	refreshBindings()
+	WindowScale.Scale = Config.scale
+	for _, s in ipairs(RgbStrokes) do
+		s.Color = Palette.accent
+	end
+	layoutWindow()
+	applyFloat()
+	renderView()
+	refreshStatusLabels()
+	scheduleSave()
+end
+
+--// ===== SEARCH WIRING =====
+local searchTokenLocal = 0
+SearchBox:GetPropertyChangedSignal("Text"):Connect(function()
+	S.query = SearchBox.Text
+	searchTokenLocal += 1
+	local my = searchTokenLocal
+	task.delay(0.12, function()
+		if my == searchTokenLocal then
+			renderView()
+		end
+	end)
+end)
+SearchBox.Focused:Connect(function()
+	S.searchFocused = true
+	buildChips()
+end)
+SearchBox.FocusLost:Connect(function()
+	S.searchFocused = false
+	pushSearch(SearchBox.Text)
+	task.defer(function()
+		buildChips()
+	end)
+end)
+SearchClear.Activated:Connect(function()
+	SearchBox.Text = ""
+end)
+
+--// ===== TAB WIRING =====
+for key, b in pairs(TabButtons) do
+	b.Activated:Connect(function()
+		S.tab = key
+		S.openColl = nil
+		if key ~= "emotes" and key ~= "anims" and key ~= "favs" then
+			S.cat = "all"
+		end
+		renderView()
+	end)
+end
+
+--// ===== WINDOW LAYOUT / OPEN-CLOSE =====
+local windowOpen = false
+local CurrentMode = "pc"
+
+function layoutWindow()
+	local vs = Camera.ViewportSize
+	local mode = Config.layout
+	if mode == "auto" then
+		if UIS.TouchEnabled and vs.X < 900 then
+			mode = "phone"
+		elseif UIS.TouchEnabled then
+			mode = "tablet"
+		else
+			mode = "pc"
+		end
+	end
+	CurrentMode = mode
+	local maxW = vs.X / Config.scale - 16
+	local maxH = vs.Y / Config.scale - 16
+	local w, h
+	if mode == "phone" then
+		w, h = maxW, maxH * 0.94
+	elseif mode == "tablet" then
+		w, h = math.min(760, maxW), math.min(580, maxH)
+	else
+		w, h = math.min(860, maxW), math.min(620, maxH)
+	end
+	w, h = math.max(280, math.floor(w)), math.max(320, math.floor(h))
+	Window.Size = UDim2.fromOffset(w, h)
+	local sx = math.max(0, (vs.X - w * Config.scale) / 2)
+	local sy = math.max(0, (vs.Y - h * Config.scale) / 2)
+	Window.Position = UDim2.fromOffset(sx, sy)
+	layoutInner()
+end
+
+local function setWindowOpen(open)
+	windowOpen = open
+	if open then
+		Window.Visible = true
+		WindowScale.Scale = Config.scale * 0.85
+		TweenService:Create(WindowScale, TweenInfo.new(0.2, Enum.EasingStyle.Back), { Scale = Config.scale }):Play()
+	else
+		local t = TweenService:Create(WindowScale, TweenInfo.new(0.15), { Scale = Config.scale * 0.85 })
+		t:Play()
+		t.Completed:Connect(function()
+			if not windowOpen then
+				Window.Visible = false
+			end
+		end)
+	end
+end
+
+MinimizeBtn.Activated:Connect(function()
+	setWindowOpen(false)
+end)
+
+NavToggleBtn.Activated:Connect(function()
+	navHidden = not navHidden
+	Config.navCollapsed = navHidden
+	layoutInner()
+	scheduleSave()
+end)
+
+--// ===== FLOATING BUTTON (independent) =====
+local FloatBtn = new("TextButton", {
+	Name = "FloatingButton",
+	Size = UDim2.fromOffset(58, 58),
+	Text = "",
+	AutoButtonColor = false,
+	BorderSizePixel = 0,
+}, ScreenGui)
+corner(FloatBtn, UDim.new(1, 0))
+bindNow(FloatBtn, "BackgroundColor3", "theme", "panel")
+rgbStroke(FloatBtn, 2.5)
+icon("Emote", FloatBtn, 26, "accent")
+
+function applyFloat()
+	FloatBtn.BackgroundTransparency = Config.floatTrans
+	local vs = Camera.ViewportSize
+	local x = Config.floatX or (vs.X - 80)
+	local y = Config.floatY or math.floor(vs.Y * 0.5)
+	x = math.clamp(x, 0, math.max(0, vs.X - FloatBtn.AbsoluteSize.X))
+	y = math.clamp(y, 0, math.max(0, vs.Y - FloatBtn.AbsoluteSize.Y))
+	FloatBtn.Position = UDim2.fromOffset(x, y)
+end
+
+local floatWasDragged = makeDraggable(FloatBtn, FloatBtn, function()
+	Config.floatX = math.floor(FloatBtn.AbsolutePosition.X)
+	Config.floatY = math.floor(FloatBtn.AbsolutePosition.Y)
+	scheduleSave()
+end)
+
+FloatBtn.Activated:Connect(function()
+	if floatWasDragged() then
+		return
+	end
+	setWindowOpen(not windowOpen)
+end)
+
+--// ===== RGB LOOP (one loop, capped near 30 FPS) =====
+local hueT, acc = 0, 0
+GlobalMaid:Add(RunService.Heartbeat:Connect(function(dt)
+	acc += dt
+	if acc < 1 / 30 then
+		return
+	end
+	local step = acc
+	acc = 0
+	hueT = (hueT + step * 0.12 * Config.rgbSpeed) % 1
+	local c = Config.rgb and Color3.fromHSV(hueT, 0.85, 1) or Palette.accent
+	for i = #RgbStrokes, 1, -1 do
+		local s = RgbStrokes[i]
+		if s.Parent then
+			s.Color = c
+		else
+			table.remove(RgbStrokes, i)
+		end
+	end
+end))
+
+--// ===== CHARACTER LIFECYCLE =====
+GlobalMaid:Add(LocalPlayer.CharacterAdded:Connect(function()
+	stopTrack()
+	setStatus("noChar")
+	OwnCache = {}
+end))
+
+--// ===== SHUTDOWN =====
+local function destroyAll()
+	if canFS and Config.persist then
+		local ok, json = pcall(HttpService.JSONEncode, HttpService, Config)
+		if ok then
+			pcall(writefile, SAVE_FILE, json)
+		end
+	end
+	stopTrack()
+	PlayMaid:Clean()
+	GlobalMaid:Clean()
+	table.clear(RgbStrokes)
+	table.clear(Bindings)
+	table.clear(StatusLabels)
+	if ScreenGui then
+		pcall(function()
+			ScreenGui:Destroy()
+		end)
+	end
+	if ENV then
+		ENV.ALAWI_EMOTE_STUDIO_V1 = nil
+	end
+end
+
+CloseBtn.Activated:Connect(destroyAll)
+
+if ENV then
+	ENV.ALAWI_EMOTE_STUDIO_V1 = {
+		Destroy = destroyAll,
+		Open = function()
+			setWindowOpen(true)
+		end,
+		Toggle = function()
+			setWindowOpen(not windowOpen)
+		end,
+	}
+end
+
+--// ===== INIT =====
+buildLibrary()
+GlobalMaid:Add(Camera:GetPropertyChangedSignal("ViewportSize"):Connect(function()
+	layoutWindow()
+	applyFloat()
+end))
+layoutWindow()
+applyFloat()
+renderView()
+notify("ALAWI EMOTE STUDIO V1")
