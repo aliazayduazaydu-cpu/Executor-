@@ -1,3129 +1,1862 @@
---!nocheck
 --[[
-    ALAWI EMOTE STUDIO V1
-    Developer: مطور علاوي
-    Style: WindUI x Roblox x Minecraft Dark Glass (Rounded UI)
-    Environment: Roblox Executor (Client / Local UI)
-    Notes:
-      - No invented asset/animation IDs.
-      - Respects executor capability differences without fake bypasses.
-      - Supports 15 themes (including Custom HEX/RGB), 12 languages (with RTL for Arabic),
-        Grid / Compact / Detailed card modes, Search, Favorites/Collections,
-        Animation Control Center, and an independent draggable floating button.
+	ALAWI EMOTE STUDIO — WIND EDITION
+	Developer: مطور علاوي
+	Target: Compatible Client Executor Environment
 ]]
 
+--// Cleanup previous instance cleanly
+do
+	local env = typeof(getgenv) == "function" and getgenv() or nil
+	if env and env.ALAWI_EMOTE_WIND and typeof(env.ALAWI_EMOTE_WIND.Destroy) == "function" then
+		pcall(env.ALAWI_EMOTE_WIND.Destroy)
+	end
+end
+
+--// ===== SERVICES =====
 local Players = game:GetService("Players")
-local TweenService = game:GetService("TweenService")
-local UserInputService = game:GetService("UserInputService")
 local RunService = game:GetService("RunService")
+local UserInputService = game:GetService("UserInputService")
+local TweenService = game:GetService("TweenService")
+local HttpService = game:GetService("HttpService")
 local MarketplaceService = game:GetService("MarketplaceService")
-local TextService = game:GetService("TextService")
+local CoreGui = game:GetService("CoreGui")
 
 local LocalPlayer = Players.LocalPlayer
-
--- ============================================================================
--- 1. EXECUTOR COMPATIBILITY & ENVIRONMENT LAYER
--- ============================================================================
-local ExecutorEnv = {}
-
-local function detectParentGui()
-	-- Prefer gethui() or CoreGui when available; fall back safely to PlayerGui
-	local okUi, ui = pcall(function()
-		if typeof(gethui) == "function" then
-			return gethui()
-		end
-		return nil
-	end)
-	if okUi and ui then
-		return ui, "gethui()"
-	end
-
-	local okCore, core = pcall(function()
-		return game:GetService("CoreGui")
-	end)
-	if okCore and core then
-		-- Test whether we can parent a ScreenGui to CoreGui
-		local testOk = pcall(function()
-			local f = Instance.new("Folder")
-			f.Name = "_AlawiProbe"
-			f.Parent = core
-			f:Destroy()
-		end)
-		if testOk then
-			return core, "CoreGui"
-		end
-	end
-
-	local playerGui = LocalPlayer and LocalPlayer:FindFirstChildOfClass("PlayerGui")
-	if not playerGui and LocalPlayer then
-		playerGui = LocalPlayer:WaitForChild("PlayerGui", 5)
-	end
-	return playerGui, "PlayerGui"
+local Camera = workspace.CurrentCamera
+while not Camera do
+	task.wait()
+	Camera = workspace.CurrentCamera
 end
 
-local TargetParent, ParentSource = detectParentGui()
+local ENV = typeof(getgenv) == "function" and getgenv() or nil
+local canFS = typeof(readfile) == "function" and typeof(writefile) == "function"
+local SAVE_FILE = "ALAWI_EMOTE_WIND_save.json"
+local EXTERNAL_FILE = "ALAWI_EMOTES.json"
 
-ExecutorEnv.ParentSource = ParentSource
-ExecutorEnv.HasSetClipboard = typeof(setclipboard) == "function"
-ExecutorEnv.HasWriteFile = typeof(writefile) == "function" and typeof(readfile) == "function"
-ExecutorEnv.HasIsFile = typeof(isfile) == "function"
-ExecutorEnv.HasGetCustomAsset = typeof(getcustomasset) == "function"
+--// ===== MAID (RESOURCE CLEANUP) =====
+local Maid = {}
+Maid.__index = Maid
 
-function ExecutorEnv.SafeCopy(text: string): boolean
-	if not ExecutorEnv.HasSetClipboard then
-		return false
-	end
-	local ok = pcall(function()
-		setclipboard(tostring(text))
-	end)
-	return ok
+function Maid.new()
+	return setmetatable({ _tasks = {} }, Maid)
 end
 
-function ExecutorEnv.SaveConfig(filename: string, encodedJson: string): (boolean, string)
-	if not ExecutorEnv.HasWriteFile then
-		return false, "UNSUPPORTED_FILE_API"
-	end
-	local ok, err = pcall(function()
-		writefile(filename, encodedJson)
-	end)
-	if not ok then
-		return false, tostring(err)
-	end
-	return true, "OK"
+function Maid:Add(taskItem)
+	table.insert(self._tasks, taskItem)
+	return taskItem
 end
 
-function ExecutorEnv.LoadConfig(filename: string): (boolean, string)
-	if not ExecutorEnv.HasWriteFile then
-		return false, "UNSUPPORTED_FILE_API"
-	end
-	if ExecutorEnv.HasIsFile then
-		local existsOk, exists = pcall(isfile, filename)
-		if not existsOk or not exists then
-			return false, "FILE_NOT_FOUND"
+function Maid:Clean()
+	for i = #self._tasks, 1, -1 do
+		local item = self._tasks[i]
+		self._tasks[i] = nil
+		if typeof(item) == "RBXScriptConnection" then
+			pcall(function()
+				item:Disconnect()
+			end)
+		elseif typeof(item) == "Instance" then
+			pcall(function()
+				item:Destroy()
+			end)
+		elseif type(item) == "function" then
+			pcall(item)
 		end
 	end
-	local ok, content = pcall(readfile, filename)
-	if not ok or type(content) ~= "string" then
-		return false, "READ_FAILED"
-	end
-	return true, content
 end
 
--- ============================================================================
--- 2. CUSTOM ICON SYSTEM (CENTRALIZED REGISTRY)
--- ============================================================================
---[[
-    Attach or register your custom icon library here.
-    Each entry can specify:
-      image = "rbxassetid://..." (or custom asset string from your icon library)
-      selectedImage = optional override when selected
-      defaultColor = Color3 (optional)
-      selectedColor = Color3 (optional)
-    Do NOT invent IDs here; leave image = "" until supplied.
-]]
-local IconRegistry = {
-	Entries = {
-		-- Navigation & Branding
-		Brand = { image = "", selectedImage = "", defaultColor = nil, selectedColor = nil },
-		Emotes = { image = "", selectedImage = "", defaultColor = nil, selectedColor = nil },
-		Animations = { image = "", selectedImage = "", defaultColor = nil, selectedColor = nil },
-		Favorites = { image = "", selectedImage = "", defaultColor = nil, selectedColor = nil },
-		Control = { image = "", selectedImage = "", defaultColor = nil, selectedColor = nil },
-		Themes = { image = "", selectedImage = "", defaultColor = nil, selectedColor = nil },
-		Language = { image = "", selectedImage = "", defaultColor = nil, selectedColor = nil },
-		Settings = { image = "", selectedImage = "", defaultColor = nil, selectedColor = nil },
-		Info = { image = "", selectedImage = "", defaultColor = nil, selectedColor = nil },
+local GlobalMaid = Maid.new()
+local PlayMaid = Maid.new()
 
-		-- Emote Categories
-		Cat_All = { image = "", selectedImage = "", defaultColor = nil, selectedColor = nil },
-		Cat_Dance = { image = "", selectedImage = "", defaultColor = nil, selectedColor = nil },
-		Cat_Funny = { image = "", selectedImage = "", defaultColor = nil, selectedColor = nil },
-		Cat_Happy = { image = "", selectedImage = "", defaultColor = nil, selectedColor = nil },
-		Cat_Sad = { image = "", selectedImage = "", defaultColor = nil, selectedColor = nil },
-		Cat_Cool = { image = "", selectedImage = "", defaultColor = nil, selectedColor = nil },
-		Cat_Actions = { image = "", selectedImage = "", defaultColor = nil, selectedColor = nil },
-		Cat_Idle = { image = "", selectedImage = "", defaultColor = nil, selectedColor = nil },
-		Cat_Greetings = { image = "", selectedImage = "", defaultColor = nil, selectedColor = nil },
-		Cat_Reactions = { image = "", selectedImage = "", defaultColor = nil, selectedColor = nil },
-		Cat_Favorites = { image = "", selectedImage = "", defaultColor = nil, selectedColor = nil },
-		Cat_Recent = { image = "", selectedImage = "", defaultColor = nil, selectedColor = nil },
+--// ===== LUCIDE ICONS (FROM ICONS.TXT) =====
+local LUCIDE = {
+	["activity"] = "rbxassetid://10709752035",
+	["alertcircle"] = "rbxassetid://10709752996",
+	["arrowleft"] = "rbxassetid://10709768114",
+	["arrowright"] = "rbxassetid://10709768347",
+	["award"] = "rbxassetid://10709769406",
+	["bookopen"] = "rbxassetid://10709781717",
+	["bookmark"] = "rbxassetid://10709782154",
+	["check"] = "rbxassetid://10709790644",
+	["checkcircle"] = "rbxassetid://10709790387",
+	["chevrondown"] = "rbxassetid://10709790948",
+	["chevronleft"] = "rbxassetid://10709791281",
+	["chevronright"] = "rbxassetid://10709791437",
+	["chevronup"] = "rbxassetid://10709791523",
+	["clock"] = "rbxassetid://10709805144",
+	["code"] = "rbxassetid://10709810463",
+	["copy"] = "rbxassetid://10709812159",
+	["crown"] = "rbxassetid://10709818626",
+	["eye"] = "rbxassetid://10723346959",
+	["flame"] = "rbxassetid://10723376114",
+	["folder"] = "rbxassetid://10723387563",
+	["folderplus"] = "rbxassetid://10723386531",
+	["gamepad2"] = "rbxassetid://10723395215",
+	["heart"] = "rbxassetid://10723406885",
+	["history"] = "rbxassetid://10723407335",
+	["home"] = "rbxassetid://10723407389",
+	["image"] = "rbxassetid://10723415040",
+	["info"] = "rbxassetid://10723415903",
+	["layers"] = "rbxassetid://10723424505",
+	["layoutgrid"] = "rbxassetid://10723424838",
+	["layoutlist"] = "rbxassetid://10723424963",
+	["menu"] = "rbxassetid://10734887784",
+	["minimize"] = "rbxassetid://10734895698",
+	["minus"] = "rbxassetid://10734896206",
+	["music"] = "rbxassetid://10734905958",
+	["palette"] = "rbxassetid://10734910430",
+	["pause"] = "rbxassetid://10734919336",
+	["play"] = "rbxassetid://10734923549",
+	["plus"] = "rbxassetid://10734924532",
+	["refreshcw"] = "rbxassetid://10734933222",
+	["repeat"] = "rbxassetid://10734933966",
+	["save"] = "rbxassetid://10734941499",
+	["search"] = "rbxassetid://10734943674",
+	["settings"] = "rbxassetid://10734950309",
+	["shieldcheck"] = "rbxassetid://10734951367",
+	["shoppingbag"] = "rbxassetid://10734952273",
+	["shuffle"] = "rbxassetid://10734953451",
+	["sliders"] = "rbxassetid://10734963400",
+	["smile"] = "rbxassetid://10734964441",
+	["sparkles"] = "rbxassetid://10734966248",
+	["star"] = "rbxassetid://10734966248",
+	["stopcircle"] = "rbxassetid://10734972621",
+	["tag"] = "rbxassetid://10734976528",
+	["trash"] = "rbxassetid://10747362393",
+	["user"] = "rbxassetid://10747373176",
+	["wand"] = "rbxassetid://10747376565",
+	["wind"] = "rbxassetid://10747382750",
+	["x"] = "rbxassetid://10747384394",
+	["zap"] = "rbxassetid://10723376114",
+}
 
-		-- Controls & Actions
-		Play = { image = "", selectedImage = "", defaultColor = nil, selectedColor = nil },
-		Stop = { image = "", selectedImage = "", defaultColor = nil, selectedColor = nil },
-		Restart = { image = "", selectedImage = "", defaultColor = nil, selectedColor = nil },
-		Search = { image = "", selectedImage = "", defaultColor = nil, selectedColor = nil },
-		Clear = { image = "", selectedImage = "", defaultColor = nil, selectedColor = nil },
-		Heart = { image = "", selectedImage = "", defaultColor = nil, selectedColor = nil },
-		Minimize = { image = "", selectedImage = "", defaultColor = nil, selectedColor = nil },
-		Close = { image = "", selectedImage = "", defaultColor = nil, selectedColor = nil },
-		GridView = { image = "", selectedImage = "", defaultColor = nil, selectedColor = nil },
-		CompactView = { image = "", selectedImage = "", defaultColor = nil, selectedColor = nil },
-		DetailedView = { image = "", selectedImage = "", defaultColor = nil, selectedColor = nil },
+local ICON_MAP = {
+	Play = LUCIDE.play,
+	Stop = LUCIDE.stopcircle,
+	Restart = LUCIDE.refreshcw,
+	Star = LUCIDE.star,
+	StarFilled = LUCIDE.award,
+	Info = LUCIDE.info,
+	Close = LUCIDE.x,
+	Minimize = LUCIDE.minimize,
+	Menu = LUCIDE.menu,
+	Emote = LUCIDE.smile,
+	Animation = LUCIDE.wand,
+	Settings = LUCIDE.settings,
+	Folder = LUCIDE.folder,
+	History = LUCIDE.history,
+	Search = LUCIDE.search,
+	Plus = LUCIDE.plus,
+	Minus = LUCIDE.minus,
+	Grid = LUCIDE.layoutgrid,
+	List = LUCIDE.layoutlist,
+	Shop = LUCIDE.shoppingbag,
+	Check = LUCIDE.checkcircle,
+	Wind = LUCIDE.wind,
+}
+
+--// ===== WIND UI THEMES =====
+local THEMES = {
+	["Wind Obsidian"] = {
+		bg = Color3.fromRGB(13, 14, 20),
+		sidebar = Color3.fromRGB(17, 19, 27),
+		card = Color3.fromRGB(24, 27, 38),
+		cardHover = Color3.fromRGB(31, 35, 49),
+		accent = Color3.fromRGB(99, 102, 241),
+		accentSoft = Color3.fromRGB(45, 48, 92),
+		text = Color3.fromRGB(244, 246, 255),
+		sub = Color3.fromRGB(148, 155, 178),
+		stroke = Color3.fromRGB(42, 47, 65),
+		gold = Color3.fromRGB(250, 204, 21),
+		ok = Color3.fromRGB(34, 197, 94),
+		warn = Color3.fromRGB(249, 115, 22),
+	},
+	["Wind Emerald"] = {
+		bg = Color3.fromRGB(11, 18, 17),
+		sidebar = Color3.fromRGB(15, 24, 22),
+		card = Color3.fromRGB(21, 34, 31),
+		cardHover = Color3.fromRGB(28, 45, 41),
+		accent = Color3.fromRGB(16, 185, 129),
+		accentSoft = Color3.fromRGB(21, 66, 53),
+		text = Color3.fromRGB(236, 253, 245),
+		sub = Color3.fromRGB(134, 173, 159),
+		stroke = Color3.fromRGB(36, 59, 53),
+		gold = Color3.fromRGB(250, 204, 21),
+		ok = Color3.fromRGB(52, 211, 153),
+		warn = Color3.fromRGB(251, 146, 60),
+	},
+	["Wind Cyber"] = {
+		bg = Color3.fromRGB(10, 12, 22),
+		sidebar = Color3.fromRGB(14, 17, 30),
+		card = Color3.fromRGB(20, 24, 42),
+		cardHover = Color3.fromRGB(27, 33, 56),
+		accent = Color3.fromRGB(6, 182, 212),
+		accentSoft = Color3.fromRGB(18, 58, 76),
+		text = Color3.fromRGB(236, 250, 255),
+		sub = Color3.fromRGB(130, 156, 180),
+		stroke = Color3.fromRGB(34, 44, 72),
+		gold = Color3.fromRGB(244, 114, 182),
+		ok = Color3.fromRGB(45, 212, 191),
+		warn = Color3.fromRGB(251, 191, 36),
+	},
+	["Wind Rose"] = {
+		bg = Color3.fromRGB(20, 12, 17),
+		sidebar = Color3.fromRGB(27, 16, 23),
+		card = Color3.fromRGB(37, 22, 31),
+		cardHover = Color3.fromRGB(48, 29, 40),
+		accent = Color3.fromRGB(244, 63, 94),
+		accentSoft = Color3.fromRGB(82, 26, 40),
+		text = Color3.fromRGB(255, 241, 245),
+		sub = Color3.fromRGB(178, 138, 152),
+		stroke = Color3.fromRGB(66, 39, 54),
+		gold = Color3.fromRGB(253, 224, 71),
+		ok = Color3.fromRGB(74, 222, 128),
+		warn = Color3.fromRGB(251, 146, 60),
 	},
 }
 
-function IconRegistry:RegisterIcon(key: string, data: { image: string?, selectedImage: string?, defaultColor: Color3?, selectedColor: Color3? })
-	self.Entries[key] = {
-		image = data.image or "",
-		selectedImage = data.selectedImage or "",
-		defaultColor = data.defaultColor,
-		selectedColor = data.selectedColor,
-	}
+local THEME_ORDER = { "Wind Obsidian", "Wind Emerald", "Wind Cyber", "Wind Rose" }
+
+--// ===== CONFIG & PERSISTENCE =====
+local DEFAULT_CONFIG = {
+	lang = "ar",
+	theme = "Wind Obsidian",
+	displayMode = "grid", -- "grid" | "list"
+	shopOnlyOwned = false,
+	loop = false,
+	speed = 1,
+	scale = 1,
+	floatX = nil,
+	floatY = nil,
+	favorites = {},
+	collections = {},
+	recent = {},
+	searches = {},
+}
+
+local function deepCopy(t)
+	if type(t) ~= "table" then
+		return t
+	end
+	local r = {}
+	for k, v in pairs(t) do
+		r[k] = deepCopy(v)
+	end
+	return r
 end
 
-function IconRegistry:BulkRegister(map: { [string]: any })
-	for key, spec in pairs(map) do
-		if type(spec) == "string" then
-			self:RegisterIcon(key, { image = spec })
-		elseif type(spec) == "table" then
-			self:RegisterIcon(key, spec)
+local Config = deepCopy(DEFAULT_CONFIG)
+
+local function saveConfig()
+	if not canFS then
+		return
+	end
+	pcall(function()
+		writefile(SAVE_FILE, HttpService:JSONEncode(Config))
+	end)
+end
+
+local function loadConfig()
+	if not canFS then
+		return
+	end
+	local ok, raw = pcall(readfile, SAVE_FILE)
+	if not ok or type(raw) ~= "string" then
+		return
+	end
+	local ok2, decoded = pcall(HttpService.JSONDecode, HttpService, raw)
+	if ok2 and type(decoded) == "table" then
+		for k, v in pairs(decoded) do
+			Config[k] = v
 		end
+	end
+	for _, k in ipairs({ "favorites", "collections", "recent", "searches" }) do
+		if type(Config[k]) ~= "table" then
+			Config[k] = {}
+		end
+	end
+	Config.scale = math.clamp(tonumber(Config.scale) or 1, 0.75, 1.25)
+	Config.speed = math.clamp(tonumber(Config.speed) or 1, 0.25, 2.5)
+	if not THEMES[Config.theme] then
+		Config.theme = "Wind Obsidian"
 	end
 end
 
-function IconRegistry:Resolve(key: string, selected: boolean?, theme: table?): (string, Color3, boolean)
-	local entry = self.Entries[key]
-	local img = ""
-	if entry then
-		if selected and entry.selectedImage and entry.selectedImage ~= "" then
-			img = entry.selectedImage
-		else
-			img = entry.image or ""
-		end
-	end
+loadConfig()
 
-	local col = (theme and (selected and theme.Accent or theme.Icon)) or Color3.fromRGB(220, 228, 242)
-	if entry then
-		if selected and entry.selectedColor then
-			col = entry.selectedColor
-		elseif (not selected) and entry.defaultColor then
-			col = entry.defaultColor
-		end
-	end
-
-	return img, col, (img ~= "")
-end
-
--- ============================================================================
--- 3. MULTI-LANGUAGE SYSTEM (12 LANGUAGES + RTL FOR ARABIC)
--- ============================================================================
-local Languages = {
+--// ===== LOCALIZATION =====
+local I18N = {
 	ar = {
-		name = "العربية",
-		rtl = true,
-		appTitle = "ALAWI EMOTE STUDIO",
-		developer = "مطور علاوي",
-		navEmotes = "الرقصات والحركات",
-		navAnimations = "الأنيميشن",
-		navControl = "مركز التحكم",
-		navFavorites = "المفضلة والمجموعات",
-		navThemes = "الثيمات",
-		navLanguage = "اللغة",
-		navSettings = "الإعدادات",
-		searchPlaceholder = "ابحث بالاسم، التصنيف، الوصف، أو رقم الأصل...",
-		clearSearch = "مسح البحث",
-		recentSearches = "عمليات البحث الأخيرة",
-		suggestions = "اقتراحات البحث",
-		noResultsTitle = "لا توجد نتائج مطابقة",
-		noResultsDesc = "جرّب كلمة مختلفة أو امسح عامل التصفية للعرض الكامل.",
-		emptyLibraryTitle = "المكتبة فارغة حالياً",
-		emptyLibraryDesc = "أضف عناصر ذات معرّف أصل موثّق إلى المكتبة لاستخدامها.",
+		title = "ALAWI EMOTE STUDIO",
+		subtitle = "Wind UI · Emotes & Animations",
+		emotes = "الرقصات",
+		anims = "الأنيميشن",
+		favs = "المفضلة",
+		colls = "المجموعات",
+		recent = "الأخيرة",
+		settings = "الإعدادات",
+		searchPlaceholder = "ابحث عن رقصة، أنيميشن، فئة أو ID...",
+		all = "الكل",
 		play = "تشغيل",
 		stop = "إيقاف",
-		restart = "إعادة تشغيل",
-		favorite = "مفضلة",
-		unfavorite = "إزالة من المفضلة",
-		info = "التفاصيل",
-		gridView = "شبكة",
-		compactView = "مدمج",
-		detailedView = "مفصّل",
-		statusIdle = "متوقف",
-		statusPlaying = "قيد التشغيل",
-		statusFailed = "تعذّر التشغيل",
-		statusUnavailable = "غير متاح",
-		assetUnverified = "بدون معرّف موثّق",
-		assetAvailable = "معرّف أصل مسجّل",
-		speedLabel = "سرعة التشغيل",
-		scaleLabel = "مقياس الواجهة",
-		floatingOpacity = "شفافية الزر العائم",
-		rgbSpeed = "سرعة إطار RGB",
-		displayMode = "وضع العرض",
-		sortBy = "الترتيب حسب",
-		sortName = "الاسم",
-		sortCategory = "التصنيف",
-		sortRecent = "الأحدث",
-		collections = "المجموعات المخصصة",
-		newCollectionPlaceholder = "اسم مجموعة جديدة...",
-		addCollection = "إنشاء مجموعة",
-		recentPlayed = "المشغّلة مؤخراً",
-		recentViewed = "المشاهدَة مؤخراً",
-		copyId = "نسخ المعرّف",
-		copied = "تم النسخ إلى الحافظة",
-		copyUnsupported = "النسخ غير مدعوم في هذا المنفّذ",
-		noCharacter = "الشخصية غير متوفرة حالياً",
-		noAnimator = "مكوّن Animator غير موجود في الشخصية",
-		invalidAsset = "معرّف الأصل غير صالح أو غير متاح",
-		execNotice = "ملاحظة المنفّذ",
-		catAll = "الكل",
-		catDance = "رقص",
-		catFunny = "مضحك",
-		catHappy = "سعيد",
-		catSad = "حزين",
-		catCool = "رائع",
-		catActions = "حركات",
-		catIdle = "ثبات",
-		catGreetings = "تحيات",
-		catReactions = "ردود فعل",
-		catFavorites = "المفضلة",
-		catRecent = "المستخدمة مؤخراً",
-		secAppearance = "المظهر",
-		secInterface = "الواجهة",
-		secAnimations = "الأنيميشن",
-		secLibrary = "المكتبة",
-		secLanguage = "اللغة والاتجاه",
-		secPerformance = "الأداء",
-		lazyLoadLabel = "التحميل التدريجي للقوائم الكبيرة",
-		customThemeTitle = "محرر الثيم المخصص (HEX / RGB)",
-		applyHex = "تطبيق HEX",
+		restart = "إعادة",
+		speed = "السرعة",
+		loop = "تكرار",
+		on = "مفعل",
+		off = "معطل",
+		owned = "مملوك بالمتجر",
+		notOwned = "غير مملوك",
+		catalogCheck = "فحص المتجر",
+		noId = "بدون ID",
+		noThumb = "لا توجد صورة",
+		noChar = "الشخصية غير جاهزة",
+		loading = "جارٍ التحميل...",
+		playing = "يعمل الآن",
+		stopped = "متوقف",
+		failed = "فشل التشغيل",
+		empty = "لا توجد عناصر مطابقة للبحث أو الفلتر.",
+		newColl = "اسم مجموعة جديدة...",
+		create = "إنشاء",
+		delete = "حذف",
+		customId = "أدخل Animation / Emote ID...",
+		invalidId = "معرف ID غير صالح",
+		theme = "الثيم",
+		language = "اللغة",
+		layout = "عرض البطاقات",
+		grid = "شبكة",
+		list = "قائمة",
+		scale = "حجم الواجهة",
+		ownedFilter = "إظهار المملوك فقط",
+		clearRecent = "مسح السجل",
+		assetId = "معرف الأصل (Asset ID)",
+		category = "الفئة",
+		status = "الحالة",
+		close = "إغلاق",
+		copyId = "نسخ ID",
+		copied = "تم نسخ ID",
 	},
 	en = {
-		name = "English",
-		rtl = false,
-		appTitle = "ALAWI EMOTE STUDIO",
-		developer = "مطور علاوي",
-		navEmotes = "Emotes",
-		navAnimations = "Animations",
-		navControl = "Control Center",
-		navFavorites = "Favorites & Collections",
-		navThemes = "Themes",
-		navLanguage = "Language",
-		navSettings = "Settings",
-		searchPlaceholder = "Search by name, category, description, or asset ID...",
-		clearSearch = "Clear search",
-		recentSearches = "Recent Searches",
-		suggestions = "Suggestions",
-		noResultsTitle = "No Matching Results",
-		noResultsDesc = "Try another keyword or clear your search filter.",
-		emptyLibraryTitle = "Library Is Currently Empty",
-		emptyLibraryDesc = "Add entries with verified Roblox asset IDs to populate this section.",
+		title = "ALAWI EMOTE STUDIO",
+		subtitle = "Wind UI · Emotes & Animations",
+		emotes = "Emotes",
+		anims = "Animations",
+		favs = "Favorites",
+		colls = "Collections",
+		recent = "Recent",
+		settings = "Settings",
+		searchPlaceholder = "Search emotes, animations, category or ID...",
+		all = "All",
 		play = "Play",
 		stop = "Stop",
 		restart = "Restart",
-		favorite = "Favorite",
-		unfavorite = "Remove Favorite",
-		info = "Info",
-		gridView = "Grid",
-		compactView = "Compact",
-		detailedView = "Detailed",
-		statusIdle = "Idle",
-		statusPlaying = "Playing",
-		statusFailed = "Playback Failed",
-		statusUnavailable = "Unavailable",
-		assetUnverified = "No Verified ID",
-		assetAvailable = "Asset ID Configured",
-		speedLabel = "Playback Speed",
-		scaleLabel = "UI Scale",
-		floatingOpacity = "Floating Button Opacity",
-		rgbSpeed = "RGB Border Speed",
-		displayMode = "Display Mode",
-		sortBy = "Sort By",
-		sortName = "Name",
-		sortCategory = "Category",
-		sortRecent = "Recent",
-		collections = "Custom Collections",
-		newCollectionPlaceholder = "New collection name...",
-		addCollection = "Create",
-		recentPlayed = "Recently Played",
-		recentViewed = "Recently Viewed",
+		speed = "Speed",
+		loop = "Loop",
+		on = "On",
+		off = "Off",
+		owned = "Owned in Catalog",
+		notOwned = "Not Owned",
+		catalogCheck = "Catalog Verified",
+		noId = "No ID",
+		noThumb = "No Preview",
+		noChar = "Character not ready",
+		loading = "Loading...",
+		playing = "Playing",
+		stopped = "Stopped",
+		failed = "Playback failed",
+		empty = "No matching items found.",
+		newColl = "New collection name...",
+		create = "Create",
+		delete = "Delete",
+		customId = "Enter Animation / Emote ID...",
+		invalidId = "Invalid Asset ID",
+		theme = "Theme",
+		language = "Language",
+		layout = "Card Layout",
+		grid = "Grid",
+		list = "List",
+		scale = "UI Scale",
+		ownedFilter = "Owned Only Filter",
+		clearRecent = "Clear Recent",
+		assetId = "Asset ID",
+		category = "Category",
+		status = "Status",
+		close = "Close",
 		copyId = "Copy ID",
-		copied = "Copied to clipboard",
-		copyUnsupported = "Clipboard not supported by executor",
-		noCharacter = "Character not loaded yet",
-		noAnimator = "No Animator found in character",
-		invalidAsset = "Asset ID missing or unavailable",
-		execNotice = "Executor Notice",
-		catAll = "All Emotes",
-		catDance = "Dance",
-		catFunny = "Funny",
-		catHappy = "Happy",
-		catSad = "Sad",
-		catCool = "Cool",
-		catActions = "Actions",
-		catIdle = "Idle",
-		catGreetings = "Greetings",
-		catReactions = "Reactions",
-		catFavorites = "Favorites",
-		catRecent = "Recently Used",
-		secAppearance = "Appearance",
-		secInterface = "Interface",
-		secAnimations = "Animations",
-		secLibrary = "Library",
-		secLanguage = "Language & Direction",
-		secPerformance = "Performance",
-		lazyLoadLabel = "Lazy Loading for Large Libraries",
-		customThemeTitle = "Custom Theme Editor (HEX / RGB)",
-		applyHex = "Apply HEX",
-	},
-	it = {
-		name = "Italiano",
-		rtl = false,
-		appTitle = "ALAWI EMOTE STUDIO",
-		developer = "مطور علاوي",
-		navEmotes = "Emote",
-		navAnimations = "Animazioni",
-		navControl = "Centro Controllo",
-		navFavorites = "Preferiti e Collezioni",
-		navThemes = "Temi",
-		navLanguage = "Lingua",
-		navSettings = "Impostazioni",
-		searchPlaceholder = "Cerca per nome, categoria, descrizione o ID asset...",
-		clearSearch = "Pulisci ricerca",
-		recentSearches = "Ricerche recenti",
-		suggestions = "Suggerimenti",
-		noResultsTitle = "Nessun risultato trovato",
-		noResultsDesc = "Prova un altro termine o reimposta i filtri.",
-		emptyLibraryTitle = "Libreria attualmente vuota",
-		emptyLibraryDesc = "Aggiungi elementi con ID asset Roblox verificati.",
-		play = "Avvia",
-		stop = "Ferma",
-		restart = "Riavvia",
-		favorite = "Preferito",
-		unfavorite = "Rimuovi preferito",
-		info = "Dettagli",
-		gridView = "Griglia",
-		compactView = "Compatto",
-		detailedView = "Dettagliato",
-		statusIdle = "Inattivo",
-		statusPlaying = "In riproduzione",
-		statusFailed = "Errore riproduzione",
-		statusUnavailable = "Non disponibile",
-		assetUnverified = "Nessun ID verificato",
-		assetAvailable = "ID asset impostato",
-		speedLabel = "Velocità riproduzione",
-		scaleLabel = "Scala interfaccia",
-		floatingOpacity = "Opacità pulsante flottante",
-		rgbSpeed = "Velocità bordo RGB",
-		displayMode = "Modalità vista",
-		sortBy = "Ordina per",
-		sortName = "Nome",
-		sortCategory = "Categoria",
-		sortRecent = "Recenti",
-		collections = "Collezioni personalizzate",
-		newCollectionPlaceholder = "Nome nuova collezione...",
-		addCollection = "Crea",
-		recentPlayed = "Riprodotti di recente",
-		recentViewed = "Visti di recente",
-		copyId = "Copia ID",
-		copied = "Copiato negli appunti",
-		copyUnsupported = "Appunti non supportati dall'executor",
-		noCharacter = "Personaggio non caricato",
-		noAnimator = "Animator non trovato nel personaggio",
-		invalidAsset = "ID asset mancante o non disponibile",
-		execNotice = "Avviso Executor",
-		catAll = "Tutte le Emote",
-		catDance = "Danza",
-		catFunny = "Divertenti",
-		catHappy = "Felici",
-		catSad = "Tristi",
-		catCool = "Stilosi",
-		catActions = "Azioni",
-		catIdle = "Inattivi",
-		catGreetings = "Saluti",
-		catReactions = "Reazioni",
-		catFavorites = "Preferiti",
-		catRecent = "Usati di recente",
-		secAppearance = "Aspetto",
-		secInterface = "Interfaccia",
-		secAnimations = "Animazioni",
-		secLibrary = "Libreria",
-		secLanguage = "Lingua e direzione",
-		secPerformance = "Prestazioni",
-		lazyLoadLabel = "Caricamento progressivo per librerie ampie",
-		customThemeTitle = "Editor Tema Personalizzato (HEX / RGB)",
-		applyHex = "Applica HEX",
-	},
-	fr = {
-		name = "Français",
-		rtl = false,
-		appTitle = "ALAWI EMOTE STUDIO",
-		developer = "مطور علاوي",
-		navEmotes = "Emotes",
-		navAnimations = "Animations",
-		navControl = "Centre de Contrôle",
-		navFavorites = "Favoris et Collections",
-		navThemes = "Thèmes",
-		navLanguage = "Langue",
-		navSettings = "Paramètres",
-		searchPlaceholder = "Rechercher par nom, catégorie, description ou ID...",
-		clearSearch = "Effacer",
-		recentSearches = "Recherches récentes",
-		suggestions = "Suggestions",
-		noResultsTitle = "Aucun résultat",
-		noResultsDesc = "Essayez un autre mot-clé ou réinitialisez la recherche.",
-		emptyLibraryTitle = "Bibliothèque vide",
-		emptyLibraryDesc = "Ajoutez des entrées avec des ID Roblox vérifiés.",
-		play = "Lire",
-		stop = "Arrêter",
-		restart = "Redémarrer",
-		favorite = "Favori",
-		unfavorite = "Retirer favori",
-		info = "Infos",
-		gridView = "Grille",
-		compactView = "Compact",
-		detailedView = "Détaillé",
-		statusIdle = "Inactif",
-		statusPlaying = "En cours",
-		statusFailed = "Échec lecture",
-		statusUnavailable = "Indisponible",
-		assetUnverified = "Aucun ID vérifié",
-		assetAvailable = "ID configuré",
-		speedLabel = "Vitesse de lecture",
-		scaleLabel = "Échelle UI",
-		floatingOpacity = "Opacité bouton flottant",
-		rgbSpeed = "Vitesse bordure RGB",
-		displayMode = "Affichage",
-		sortBy = "Trier par",
-		sortName = "Nom",
-		sortCategory = "Catégorie",
-		sortRecent = "Récents",
-		collections = "Collections",
-		newCollectionPlaceholder = "Nouvelle collection...",
-		addCollection = "Créer",
-		recentPlayed = "Récemment lus",
-		recentViewed = "Récemment vus",
-		copyId = "Copier ID",
-		copied = "Copié dans le presse-papiers",
-		copyUnsupported = "Presse-papiers non pris en charge",
-		noCharacter = "Personnage introuvable",
-		noAnimator = "Animator introuvable",
-		invalidAsset = "ID manquant ou indisponible",
-		execNotice = "Note Executor",
-		catAll = "Toutes",
-		catDance = "Danse",
-		catFunny = "Drôle",
-		catHappy = "Joyeux",
-		catSad = "Triste",
-		catCool = "Cool",
-		catActions = "Actions",
-		catIdle = "Repos",
-		catGreetings = "Salutations",
-		catReactions = "Réactions",
-		catFavorites = "Favoris",
-		catRecent = "Récents",
-		secAppearance = "Apparence",
-		secInterface = "Interface",
-		secAnimations = "Animations",
-		secLibrary = "Bibliothèque",
-		secLanguage = "Langue et sens",
-		secPerformance = "Performances",
-		lazyLoadLabel = "Chargement différé grandes listes",
-		customThemeTitle = "Éditeur de Thème (HEX / RGB)",
-		applyHex = "Appliquer HEX",
-	},
-	es = {
-		name = "Español",
-		rtl = false,
-		appTitle = "ALAWI EMOTE STUDIO",
-		developer = "مطور علاوي",
-		navEmotes = "Emotes",
-		navAnimations = "Animaciones",
-		navControl = "Centro de Control",
-		navFavorites = "Favoritos y Colecciones",
-		navThemes = "Temas",
-		navLanguage = "Idioma",
-		navSettings = "Ajustes",
-		searchPlaceholder = "Buscar por nombre, categoría, descripción o ID...",
-		clearSearch = "Limpiar",
-		recentSearches = "Búsquedas recientes",
-		suggestions = "Sugerencias",
-		noResultsTitle = "Sin resultados",
-		noResultsDesc = "Prueba otro término o limpia el filtro.",
-		emptyLibraryTitle = "Biblioteca vacía",
-		emptyLibraryDesc = "Añade elementos con IDs de Roblox verificados.",
-		play = "Reproducir",
-		stop = "Detener",
-		restart = "Reiniciar",
-		favorite = "Favorito",
-		unfavorite = "Quitar favorito",
-		info = "Info",
-		gridView = "Cuadrícula",
-		compactView = "Compacto",
-		detailedView = "Detallado",
-		statusIdle = "Inactivo",
-		statusPlaying = "Reproduciendo",
-		statusFailed = "Error de reproducción",
-		statusUnavailable = "No disponible",
-		assetUnverified = "Sin ID verificado",
-		assetAvailable = "ID configurado",
-		speedLabel = "Velocidad",
-		scaleLabel = "Escala UI",
-		floatingOpacity = "Opacidad botón flotante",
-		rgbSpeed = "Velocidad RGB",
-		displayMode = "Vista",
-		sortBy = "Ordenar por",
-		sortName = "Nombre",
-		sortCategory = "Categoría",
-		sortRecent = "Recientes",
-		collections = "Colecciones",
-		newCollectionPlaceholder = "Nueva colección...",
-		addCollection = "Crear",
-		recentPlayed = "Reproducidos recientemente",
-		recentViewed = "Vistos recientemente",
-		copyId = "Copiar ID",
-		copied = "Copiado al portapapeles",
-		copyUnsupported = "Portapapeles no compatible",
-		noCharacter = "Personaje no cargado",
-		noAnimator = "Animator no encontrado",
-		invalidAsset = "ID faltante o no disponible",
-		execNotice = "Aviso Executor",
-		catAll = "Todos",
-		catDance = "Baile",
-		catFunny = "Gracioso",
-		catHappy = "Feliz",
-		catSad = "Triste",
-		catCool = "Genial",
-		catActions = "Acciones",
-		catIdle = "Reposo",
-		catGreetings = "Saludos",
-		catReactions = "Reacciones",
-		catFavorites = "Favoritos",
-		catRecent = "Recientes",
-		secAppearance = "Apariencia",
-		secInterface = "Interfaz",
-		secAnimations = "Animaciones",
-		secLibrary = "Biblioteca",
-		secLanguage = "Idioma y dirección",
-		secPerformance = "Rendimiento",
-		lazyLoadLabel = "Carga diferida en listas grandes",
-		customThemeTitle = "Editor de Tema (HEX / RGB)",
-		applyHex = "Aplicar HEX",
-	},
-	tr = {
-		name = "Türkçe",
-		rtl = false,
-		appTitle = "ALAWI EMOTE STUDIO",
-		developer = "مطور علاوي",
-		navEmotes = "İfadeler",
-		navAnimations = "Animasyonlar",
-		navControl = "Kontrol Merkezi",
-		navFavorites = "Favoriler ve Koleksiyonlar",
-		navThemes = "Temalar",
-		navLanguage = "Dil",
-		navSettings = "Ayarlar",
-		searchPlaceholder = "Ad, kategori, açıklama veya varlık ID ara...",
-		clearSearch = "Temizle",
-		recentSearches = "Son Aramalar",
-		suggestions = "Öneriler",
-		noResultsTitle = "Sonuç Bulunamadı",
-		noResultsDesc = "Farklı bir anahtar kelime deneyin veya aramayı sıfırlayın.",
-		emptyLibraryTitle = "Kütüphane Boş",
-		emptyLibraryDesc = "Doğrulanmış Roblox varlık ID'leri ekleyin.",
-		play = "Oynat",
-		stop = "Durdur",
-		restart = "Yeniden Başlat",
-		favorite = "Favori",
-		unfavorite = "Favoriden Çıkar",
-		info = "Bilgi",
-		gridView = "Izgara",
-		compactView = "Kompakt",
-		detailedView = "Detaylı",
-		statusIdle = "Beklemede",
-		statusPlaying = "Oynatılıyor",
-		statusFailed = "Oynatma Hatası",
-		statusUnavailable = "Kullanılamıyor",
-		assetUnverified = "Doğrulanmış ID Yok",
-		assetAvailable = "ID Ayarlandı",
-		speedLabel = "Oynatma Hızı",
-		scaleLabel = "Arayüz Ölçeği",
-		floatingOpacity = "Yüzen Buton Opaklığı",
-		rgbSpeed = "RGB Hızı",
-		displayMode = "Görünüm",
-		sortBy = "Sırala",
-		sortName = "Ad",
-		sortCategory = "Kategori",
-		sortRecent = "Son",
-		collections = "Koleksiyonlar",
-		newCollectionPlaceholder = "Yeni koleksiyon adı...",
-		addCollection = "Oluştur",
-		recentPlayed = "Son Oynatılanlar",
-		recentViewed = "Son Görüntülenenler",
-		copyId = "ID Kopyala",
-		copied = "Panoya kopyalandı",
-		copyUnsupported = "Pano desteklenmiyor",
-		noCharacter = "Karakter yüklenmedi",
-		noAnimator = "Animator bulunamadı",
-		invalidAsset = "ID eksik veya kullanılamıyor",
-		execNotice = "Executor Notu",
-		catAll = "Tümü",
-		catDance = "Dans",
-		catFunny = "Komik",
-		catHappy = "Mutlu",
-		catSad = "Üzgün",
-		catCool = "Havalı",
-		catActions = "Hareketler",
-		catIdle = "Boşta",
-		catGreetings = "Selamlar",
-		catReactions = "Tepkiler",
-		catFavorites = "Favoriler",
-		catRecent = "Son Kullanılan",
-		secAppearance = "Görünüm",
-		secInterface = "Arayüz",
-		secAnimations = "Animasyonlar",
-		secLibrary = "Kütüphane",
-		secLanguage = "Dil ve Yön",
-		secPerformance = "Performans",
-		lazyLoadLabel = "Büyük Listelerde Tembel Yükleme",
-		customThemeTitle = "Özel Tema Düzenleyici (HEX / RGB)",
-		applyHex = "HEX Uygula",
-	},
-	de = {
-		name = "Deutsch",
-		rtl = false,
-		appTitle = "ALAWI EMOTE STUDIO",
-		developer = "مطور علاوي",
-		navEmotes = "Emotes",
-		navAnimations = "Animationen",
-		navControl = "Steuerzentrale",
-		navFavorites = "Favoriten & Sammlungen",
-		navThemes = "Designs",
-		navLanguage = "Sprache",
-		navSettings = "Einstellungen",
-		searchPlaceholder = "Nach Name, Kategorie, Beschreibung oder Asset-ID suchen...",
-		clearSearch = "Löschen",
-		recentSearches = "Letzte Suchen",
-		suggestions = "Vorschläge",
-		noResultsTitle = "Keine Treffer",
-		noResultsDesc = "Anderen Suchbegriff testen oder Filter zurücksetzen.",
-		emptyLibraryTitle = "Bibliothek ist leer",
-		emptyLibraryDesc = "Einträge mit verifizierten Roblox-IDs hinzufügen.",
-		play = "Abspielen",
-		stop = "Stopp",
-		restart = "Neustart",
-		favorite = "Favorit",
-		unfavorite = "Entfernen",
-		info = "Info",
-		gridView = "Raster",
-		compactView = "Kompakt",
-		detailedView = "Detail",
-		statusIdle = "Bereit",
-		statusPlaying = "Läuft",
-		statusFailed = "Fehler",
-		statusUnavailable = "Nicht verfügbar",
-		assetUnverified = "Keine verifizierte ID",
-		assetAvailable = "ID hinterlegt",
-		speedLabel = "Wiedergabegeschwindigkeit",
-		scaleLabel = "UI-Skalierung",
-		floatingOpacity = "Schwebebereich-Deckkraft",
-		rgbSpeed = "RGB-Geschwindigkeit",
-		displayMode = "Ansicht",
-		sortBy = "Sortieren",
-		sortName = "Name",
-		sortCategory = "Kategorie",
-		sortRecent = "Aktuell",
-		collections = "Sammlungen",
-		newCollectionPlaceholder = "Neue Sammlung...",
-		addCollection = "Erstellen",
-		recentPlayed = "Kürzlich abgespielt",
-		recentViewed = "Kürzlich angesehen",
-		copyId = "ID kopieren",
-		copied = "In Zwischenablage kopiert",
-		copyUnsupported = "Zwischenablage nicht unterstützt",
-		noCharacter = "Charakter nicht geladen",
-		noAnimator = "Animator nicht gefunden",
-		invalidAsset = "ID fehlt oder nicht verfügbar",
-		execNotice = "Executor-Hinweis",
-		catAll = "Alle",
-		catDance = "Tanz",
-		catFunny = "Lustig",
-		catHappy = "Fröhlich",
-		catSad = "Traurig",
-		catCool = "Cool",
-		catActions = "Aktionen",
-		catIdle = "Leerlauf",
-		catGreetings = "Grüße",
-		catReactions = "Reaktionen",
-		catFavorites = "Favoriten",
-		catRecent = "Zuletzt genutzt",
-		secAppearance = "Darstellung",
-		secInterface = "Oberfläche",
-		secAnimations = "Animationen",
-		secLibrary = "Bibliothek",
-		secLanguage = "Sprache & Richtung",
-		secPerformance = "Leistung",
-		lazyLoadLabel = "Lazy Loading für große Bibliotheken",
-		customThemeTitle = "Benutzerdefiniertes Design (HEX / RGB)",
-		applyHex = "HEX anwenden",
-	},
-	ru = {
-		name = "Русский",
-		rtl = false,
-		appTitle = "ALAWI EMOTE STUDIO",
-		developer = "مطور علاوي",
-		navEmotes = "Эмоции",
-		navAnimations = "Анимации",
-		navControl = "Центр управления",
-		navFavorites = "Избранное и коллекции",
-		navThemes = "Темы",
-		navLanguage = "Язык",
-		navSettings = "Настройки",
-		searchPlaceholder = "Поиск по названию, категории, описанию или ID...",
-		clearSearch = "Очистить",
-		recentSearches = "Недавние запросы",
-		suggestions = "Подсказки",
-		noResultsTitle = "Ничего не найдено",
-		noResultsDesc = "Измените запрос или сбросьте фильтр.",
-		emptyLibraryTitle = "Библиотека пуста",
-		emptyLibraryDesc = "Добавьте записи с проверенными ID активов Roblox.",
-		play = "Старт",
-		stop = "Стоп",
-		restart = "Заново",
-		favorite = "В избранное",
-		unfavorite = "Убрать",
-		info = "Инфо",
-		gridView = "Сетка",
-		compactView = "Компактно",
-		detailedView = "Подробно",
-		statusIdle = "Ожидание",
-		statusPlaying = "Воспроизводится",
-		statusFailed = "Ошибка",
-		statusUnavailable = "Недоступно",
-		assetUnverified = "Нет проверенного ID",
-		assetAvailable = "ID задан",
-		speedLabel = "Скорость",
-		scaleLabel = "Масштаб UI",
-		floatingOpacity = "Прозрачность кнопки",
-		rgbSpeed = "Скорость RGB",
-		displayMode = "Режим вида",
-		sortBy = "Сортировка",
-		sortName = "Имя",
-		sortCategory = "Категория",
-		sortRecent = "Недавние",
-		collections = "Коллекции",
-		newCollectionPlaceholder = "Новая коллекция...",
-		addCollection = "Создать",
-		recentPlayed = "Недавно запущенные",
-		recentViewed = "Недавно просмотренные",
-		copyId = "Копировать ID",
-		copied = "Скопировано в буфер",
-		copyUnsupported = "Буфер не поддерживается",
-		noCharacter = "Персонаж не загружен",
-		noAnimator = "Animator не найден",
-		invalidAsset = "ID отсутствует или недоступен",
-		execNotice = "Уведомление экзекутора",
-		catAll = "Все",
-		catDance = "Танец",
-		catFunny = "Смешные",
-		catHappy = "Радость",
-		catSad = "Грусть",
-		catCool = "Крутые",
-		catActions = "Действия",
-		catIdle = "Покой",
-		catGreetings = "Приветствия",
-		catReactions = "Реакции",
-		catFavorites = "Избранное",
-		catRecent = "Недавние",
-		secAppearance = "Оформление",
-		secInterface = "Интерфейс",
-		secAnimations = "Анимации",
-		secLibrary = "Библиотека",
-		secLanguage = "Язык и направление",
-		secPerformance = "Производительность",
-		lazyLoadLabel = "Ленивая загрузка списков",
-		customThemeTitle = "Редактор темы (HEX / RGB)",
-		applyHex = "Применить HEX",
-	},
-	pt = {
-		name = "Português",
-		rtl = false,
-		appTitle = "ALAWI EMOTE STUDIO",
-		developer = "مطور علاوي",
-		navEmotes = "Emotes",
-		navAnimations = "Animações",
-		navControl = "Central de Controle",
-		navFavorites = "Favoritos e Coleções",
-		navThemes = "Temas",
-		navLanguage = "Idioma",
-		navSettings = "Configurações",
-		searchPlaceholder = "Buscar por nome, categoria, descrição ou ID...",
-		clearSearch = "Limpar",
-		recentSearches = "Buscas recentes",
-		suggestions = "Sugestões",
-		noResultsTitle = "Nenhum resultado",
-		noResultsDesc = "Tente outro termo ou limpe a busca.",
-		emptyLibraryTitle = "Biblioteca vazia",
-		emptyLibraryDesc = "Adicione itens com IDs verificados do Roblox.",
-		play = "Tocar",
-		stop = "Parar",
-		restart = "Reiniciar",
-		favorite = "Favoritar",
-		unfavorite = "Remover",
-		info = "Info",
-		gridView = "Grade",
-		compactView = "Compacto",
-		detailedView = "Detalhado",
-		statusIdle = "Parado",
-		statusPlaying = "Tocando",
-		statusFailed = "Falha",
-		statusUnavailable = "Indisponível",
-		assetUnverified = "Sem ID verificado",
-		assetAvailable = "ID configurado",
-		speedLabel = "Velocidade",
-		scaleLabel = "Escala UI",
-		floatingOpacity = "Opacidade botão flutuante",
-		rgbSpeed = "Velocidade RGB",
-		displayMode = "Modo de exibição",
-		sortBy = "Ordenar por",
-		sortName = "Nome",
-		sortCategory = "Categoria",
-		sortRecent = "Recentes",
-		collections = "Coleções",
-		newCollectionPlaceholder = "Nova coleção...",
-		addCollection = "Criar",
-		recentPlayed = "Tocadas recentemente",
-		recentViewed = "Vistas recentemente",
-		copyId = "Copiar ID",
-		copied = "Copiado",
-		copyUnsupported = "Área de transferência indisponível",
-		noCharacter = "Personagem não carregado",
-		noAnimator = "Animator não encontrado",
-		invalidAsset = "ID ausente ou indisponível",
-		execNotice = "Aviso do Executor",
-		catAll = "Todos",
-		catDance = "Dança",
-		catFunny = "Engraçado",
-		catHappy = "Feliz",
-		catSad = "Triste",
-		catCool = "Maneiro",
-		catActions = "Ações",
-		catIdle = "Parado",
-		catGreetings = "Saudações",
-		catReactions = "Reações",
-		catFavorites = "Favoritos",
-		catRecent = "Recentes",
-		secAppearance = "Aparência",
-		secInterface = "Interface",
-		secAnimations = "Animações",
-		secLibrary = "Biblioteca",
-		secLanguage = "Idioma e direção",
-		secPerformance = "Desempenho",
-		lazyLoadLabel = "Carregamento lento em listas grandes",
-		customThemeTitle = "Editor de Tema (HEX / RGB)",
-		applyHex = "Aplicar HEX",
-	},
-	id = {
-		name = "Bahasa Indonesia",
-		rtl = false,
-		appTitle = "ALAWI EMOTE STUDIO",
-		developer = "مطور علاوي",
-		navEmotes = "Emote",
-		navAnimations = "Animasi",
-		navControl = "Pusat Kontrol",
-		navFavorites = "Favorit & Koleksi",
-		navThemes = "Tema",
-		navLanguage = "Bahasa",
-		navSettings = "Pengaturan",
-		searchPlaceholder = "Cari nama, kategori, deskripsi, atau ID aset...",
-		clearSearch = "Hapus",
-		recentSearches = "Pencarian Terakhir",
-		suggestions = "Saran",
-		noResultsTitle = "Tidak Ada Hasil",
-		noResultsDesc = "Coba kata kunci lain atau bersihkan pencarian.",
-		emptyLibraryTitle = "Pustaka Kosong",
-		emptyLibraryDesc = "Tambahkan item dengan ID aset Roblox terverifikasi.",
-		play = "Putar",
-		stop = "Stop",
-		restart = "Ulang",
-		favorite = "Favorit",
-		unfavorite = "Hapus Favorit",
-		info = "Info",
-		gridView = "Grid",
-		compactView = "Ringkas",
-		detailedView = "Detail",
-		statusIdle = "Diam",
-		statusPlaying = "Diputar",
-		statusFailed = "Gagal",
-		statusUnavailable = "Tidak Tersedia",
-		assetUnverified = "Tanpa ID Terverifikasi",
-		assetAvailable = "ID Diatur",
-		speedLabel = "Kecepatan Putar",
-		scaleLabel = "Skala UI",
-		floatingOpacity = "Opasitas Tombol Mengambang",
-		rgbSpeed = "Kecepatan RGB",
-		displayMode = "Mode Tampilan",
-		sortBy = "Urutkan",
-		sortName = "Nama",
-		sortCategory = "Kategori",
-		sortRecent = "Terbaru",
-		collections = "Koleksi",
-		newCollectionPlaceholder = "Nama koleksi baru...",
-		addCollection = "Buat",
-		recentPlayed = "Baru Diputar",
-		recentViewed = "Baru Dilihat",
-		copyId = "Salin ID",
-		copied = "Tersalin",
-		copyUnsupported = "Clipboard tidak didukung",
-		noCharacter = "Karakter belum dimuat",
-		noAnimator = "Animator tidak ditemukan",
-		invalidAsset = "ID kosong atau tidak tersedia",
-		execNotice = "Info Executor",
-		catAll = "Semua",
-		catDance = "Dansa",
-		catFunny = "Lucu",
-		catHappy = "Senang",
-		catSad = "Sedih",
-		catCool = "Keren",
-		catActions = "Aksi",
-		catIdle = "Diam",
-		catGreetings = "Salam",
-		catReactions = "Reaksi",
-		catFavorites = "Favorit",
-		catRecent = "Terakhir Dipakai",
-		secAppearance = "Tampilan",
-		secInterface = "Antarmuka",
-		secAnimations = "Animasi",
-		secLibrary = "Pustaka",
-		secLanguage = "Bahasa & Arah",
-		secPerformance = "Performa",
-		lazyLoadLabel = "Lazy Loading Daftar Besar",
-		customThemeTitle = "Editor Tema Kustom (HEX / RGB)",
-		applyHex = "Terapkan HEX",
-	},
-	ja = {
-		name = "日本語",
-		rtl = false,
-		appTitle = "ALAWI EMOTE STUDIO",
-		developer = "مطور علاوي",
-		navEmotes = "エモート",
-		navAnimations = "アニメーション",
-		navControl = "コントロール",
-		navFavorites = "お気に入り・コレクション",
-		navThemes = "テーマ",
-		navLanguage = "言語",
-		navSettings = "設定",
-		searchPlaceholder = "名前・カテゴリ・説明・アセットIDで検索...",
-		clearSearch = "クリア",
-		recentSearches = "最近の検索",
-		suggestions = "候補",
-		noResultsTitle = "一致する項目がありません",
-		noResultsDesc = "別のキーワードを試すか検索をクリアしてください。",
-		emptyLibraryTitle = "ライブラリが空です",
-		emptyLibraryDesc = "検証済みのRobloxアセットIDを追加してください。",
-		play = "再生",
-		stop = "停止",
-		restart = "再開",
-		favorite = "お気に入り",
-		unfavorite = "解除",
-		info = "詳細",
-		gridView = "グリッド",
-		compactView = "コンパクト",
-		detailedView = "詳細表示",
-		statusIdle = "待機中",
-		statusPlaying = "再生中",
-		statusFailed = "再生失敗",
-		statusUnavailable = "利用不可",
-		assetUnverified = "未検証ID",
-		assetAvailable = "ID設定済み",
-		speedLabel = "再生速度",
-		scaleLabel = "UIスケール",
-		floatingOpacity = "フローティング不透明度",
-		rgbSpeed = "RGB速度",
-		displayMode = "表示モード",
-		sortBy = "並び替え",
-		sortName = "名前",
-		sortCategory = "カテゴリ",
-		sortRecent = "最近",
-		collections = "コレクション",
-		newCollectionPlaceholder = "新しいコレクション名...",
-		addCollection = "作成",
-		recentPlayed = "最近再生",
-		recentViewed = "最近表示",
-		copyId = "IDコピー",
-		copied = "コピーしました",
-		copyUnsupported = "クリップボード非対応",
-		noCharacter = "キャラクター未読込",
-		noAnimator = "Animatorが見つかりません",
-		invalidAsset = "IDが無効または利用不可",
-		execNotice = "Executor通知",
-		catAll = "すべて",
-		catDance = "ダンス",
-		catFunny = "おもしろ",
-		catHappy = "ハッピー",
-		catSad = "悲しい",
-		catCool = "クール",
-		catActions = "アクション",
-		catIdle = "待機",
-		catGreetings = "あいさつ",
-		catReactions = "リアクション",
-		catFavorites = "お気に入り",
-		catRecent = "最近使用",
-		secAppearance = "外観",
-		secInterface = "インターフェース",
-		secAnimations = "アニメーション",
-		secLibrary = "ライブラリ",
-		secLanguage = "言語と方向",
-		secPerformance = "パフォーマンス",
-		lazyLoadLabel = "大規模リストの遅延読込",
-		customThemeTitle = "カスタムテーマ編集 (HEX / RGB)",
-		applyHex = "HEX適用",
-	},
-	zh = {
-		name = "中文",
-		rtl = false,
-		appTitle = "ALAWI EMOTE STUDIO",
-		developer = "مطور علاوي",
-		navEmotes = "动作表情",
-		navAnimations = "动画库",
-		navControl = "控制中心",
-		navFavorites = "收藏与合集",
-		navThemes = "主题",
-		navLanguage = "语言",
-		navSettings = "设置",
-		searchPlaceholder = "按名称、分类、描述或资产ID搜索...",
-		clearSearch = "清除",
-		recentSearches = "最近搜索",
-		suggestions = "搜索建议",
-		noResultsTitle = "无匹配结果",
-		noResultsDesc = "尝试其他关键词或清除筛选条件。",
-		emptyLibraryTitle = "库当前为空",
-		emptyLibraryDesc = "添加已验证的 Roblox 资产 ID 以填充内容。",
-		play = "播放",
-		stop = "停止",
-		restart = "重播",
-		favorite = "收藏",
-		unfavorite = "取消收藏",
-		info = "详情",
-		gridView = "网格",
-		compactView = "紧凑",
-		detailedView = "详细",
-		statusIdle = "空闲",
-		statusPlaying = "播放中",
-		statusFailed = "播放失败",
-		statusUnavailable = "不可用",
-		assetUnverified = "无已验证ID",
-		assetAvailable = "已配置ID",
-		speedLabel = "播放速度",
-		scaleLabel = "界面缩放",
-		floatingOpacity = "悬浮按钮透明度",
-		rgbSpeed = "RGB 速度",
-		displayMode = "显示模式",
-		sortBy = "排序方式",
-		sortName = "名称",
-		sortCategory = "分类",
-		sortRecent = "最近",
-		collections = "自定义合集",
-		newCollectionPlaceholder = "新合集名称...",
-		addCollection = "创建",
-		recentPlayed = "最近播放",
-		recentViewed = "最近查看",
-		copyId = "复制 ID",
-		copied = "已复制到剪贴板",
-		copyUnsupported = "当前执行器不支持剪贴板",
-		noCharacter = "角色尚未加载",
-		noAnimator = "角色中未找到 Animator",
-		invalidAsset = "资产 ID 缺失或不可用",
-		execNotice = "执行器提示",
-		catAll = "全部",
-		catDance = "舞蹈",
-		catFunny = "搞笑",
-		catHappy = "开心",
-		catSad = "难过",
-		catCool = "炫酷",
-		catActions = "动作",
-		catIdle = "待机",
-		catGreetings = "问候",
-		catReactions = "反应",
-		catFavorites = "收藏",
-		catRecent = "最近使用",
-		secAppearance = "外观",
-		secInterface = "界面",
-		secAnimations = "动画",
-		secLibrary = "库设置",
-		secLanguage = "语言与方向",
-		secPerformance = "性能",
-		lazyLoadLabel = "大列表懒加载",
-		customThemeTitle = "自定义主题编辑器 (HEX / RGB)",
-		applyHex = "应用 HEX",
+		copied = "ID Copied",
 	},
 }
 
--- ============================================================================
--- 4. THEME ENGINE (15 THEMES + HEX/RGB CUSTOMIZER + TRANSPARENCY + RGB SPEED)
--- ============================================================================
-local Themes = {
+local function L(key)
+	local pack = I18N[Config.lang] or I18N.ar
+	return pack[key] or I18N.en[key] or key
+end
+
+local function isArabic()
+	return Config.lang == "ar"
+end
+
+--// ===== LIBRARY DATA & CATALOG VERIFICATION =====
+-- Add real verified Animation/Emote IDs here or in ALAWI_EMOTES.json
+local BUILTIN_EMOTES = {
 	{
-		id = "WindDark",
-		name = "Wind Dark",
-		Bg = Color3.fromRGB(16, 19, 26),
-		Panel = Color3.fromRGB(24, 28, 38),
-		Card = Color3.fromRGB(31, 36, 49),
-		Button = Color3.fromRGB(43, 50, 68),
-		Text = Color3.fromRGB(242, 246, 255),
-		SubText = Color3.fromRGB(158, 169, 192),
-		Border = Color3.fromRGB(64, 75, 102),
-		Icon = Color3.fromRGB(214, 224, 245),
-		Accent = Color3.fromRGB(96, 165, 250),
-		GradA = Color3.fromRGB(56, 189, 248),
-		GradB = Color3.fromRGB(168, 85, 247),
-		Transparency = 0.08,
+		id = "emote_1",
+		name = { ar = "رقصة الاستعراض", en = "Showcase Dance" },
+		category = "Dance",
+		assetId = "",
+		catalog = true,
 	},
 	{
-		id = "AMOLEDBlack",
-		name = "AMOLED Black",
-		Bg = Color3.fromRGB(0, 0, 0),
-		Panel = Color3.fromRGB(10, 10, 12),
-		Card = Color3.fromRGB(16, 16, 20),
-		Button = Color3.fromRGB(26, 26, 32),
-		Text = Color3.fromRGB(255, 255, 255),
-		SubText = Color3.fromRGB(145, 145, 160),
-		Border = Color3.fromRGB(42, 42, 52),
-		Icon = Color3.fromRGB(240, 240, 250),
-		Accent = Color3.fromRGB(129, 140, 248),
-		GradA = Color3.fromRGB(99, 102, 241),
-		GradB = Color3.fromRGB(236, 72, 153),
-		Transparency = 0.04,
+		id = "emote_2",
+		name = { ar = "تحية حماسية", en = "Hype Wave" },
+		category = "Greetings",
+		assetId = "",
+		catalog = true,
 	},
 	{
-		id = "RobloxBlue",
-		name = "Roblox Blue",
-		Bg = Color3.fromRGB(14, 23, 38),
-		Panel = Color3.fromRGB(20, 34, 56),
-		Card = Color3.fromRGB(27, 45, 74),
-		Button = Color3.fromRGB(37, 63, 104),
-		Text = Color3.fromRGB(244, 249, 255),
-		SubText = Color3.fromRGB(156, 184, 222),
-		Border = Color3.fromRGB(56, 95, 154),
-		Icon = Color3.fromRGB(218, 234, 255),
-		Accent = Color3.fromRGB(59, 130, 246),
-		GradA = Color3.fromRGB(37, 99, 235),
-		GradB = Color3.fromRGB(14, 165, 233),
-		Transparency = 0.1,
-	},
-	{
-		id = "MinecraftGreen",
-		name = "Minecraft Green",
-		Bg = Color3.fromRGB(16, 24, 18),
-		Panel = Color3.fromRGB(23, 35, 26),
-		Card = Color3.fromRGB(31, 47, 35),
-		Button = Color3.fromRGB(46, 125, 50),
-		Text = Color3.fromRGB(241, 250, 242),
-		SubText = Color3.fromRGB(162, 196, 166),
-		Border = Color3.fromRGB(67, 160, 71),
-		Icon = Color3.fromRGB(200, 230, 201),
-		Accent = Color3.fromRGB(76, 175, 80),
-		GradA = Color3.fromRGB(76, 175, 80),
-		GradB = Color3.fromRGB(139, 195, 74),
-		Transparency = 0.08,
-	},
-	{
-		id = "NetherPurple",
-		name = "Nether Purple",
-		Bg = Color3.fromRGB(22, 13, 32),
-		Panel = Color3.fromRGB(32, 19, 46),
-		Card = Color3.fromRGB(43, 26, 62),
-		Button = Color3.fromRGB(107, 33, 168),
-		Text = Color3.fromRGB(250, 245, 255),
-		SubText = Color3.fromRGB(196, 168, 226),
-		Border = Color3.fromRGB(147, 51, 234),
-		Icon = Color3.fromRGB(233, 213, 255),
-		Accent = Color3.fromRGB(192, 132, 252),
-		GradA = Color3.fromRGB(168, 85, 247),
-		GradB = Color3.fromRGB(236, 72, 153),
-		Transparency = 0.08,
-	},
-	{
-		id = "CyberNeon",
-		name = "Cyber Neon",
-		Bg = Color3.fromRGB(11, 16, 28),
-		Panel = Color3.fromRGB(16, 24, 42),
-		Card = Color3.fromRGB(22, 33, 56),
-		Button = Color3.fromRGB(14, 116, 144),
-		Text = Color3.fromRGB(236, 254, 255),
-		SubText = Color3.fromRGB(130, 212, 232),
-		Border = Color3.fromRGB(34, 211, 238),
-		Icon = Color3.fromRGB(165, 243, 252),
-		Accent = Color3.fromRGB(34, 211, 238),
-		GradA = Color3.fromRGB(34, 211, 238),
-		GradB = Color3.fromRGB(244, 114, 182),
-		Transparency = 0.08,
-	},
-	{
-		id = "BloodRed",
-		name = "Blood Red",
-		Bg = Color3.fromRGB(26, 12, 15),
-		Panel = Color3.fromRGB(38, 17, 22),
-		Card = Color3.fromRGB(52, 23, 30),
-		Button = Color3.fromRGB(153, 27, 27),
-		Text = Color3.fromRGB(255, 242, 244),
-		SubText = Color3.fromRGB(218, 162, 170),
-		Border = Color3.fromRGB(220, 38, 38),
-		Icon = Color3.fromRGB(254, 202, 202),
-		Accent = Color3.fromRGB(248, 113, 113),
-		GradA = Color3.fromRGB(239, 68, 68),
-		GradB = Color3.fromRGB(251, 146, 60),
-		Transparency = 0.08,
-	},
-	{
-		id = "OceanBlue",
-		name = "Ocean Blue",
-		Bg = Color3.fromRGB(11, 25, 36),
-		Panel = Color3.fromRGB(16, 36, 52),
-		Card = Color3.fromRGB(22, 48, 68),
-		Button = Color3.fromRGB(29, 78, 112),
-		Text = Color3.fromRGB(240, 249, 255),
-		SubText = Color3.fromRGB(148, 196, 224),
-		Border = Color3.fromRGB(56, 146, 198),
-		Icon = Color3.fromRGB(186, 230, 253),
-		Accent = Color3.fromRGB(56, 189, 248),
-		GradA = Color3.fromRGB(2, 132, 199),
-		GradB = Color3.fromRGB(45, 212, 191),
-		Transparency = 0.09,
-	},
-	{
-		id = "SnowWhite",
-		name = "Snow White",
-		Bg = Color3.fromRGB(238, 242, 247),
-		Panel = Color3.fromRGB(248, 250, 253),
-		Card = Color3.fromRGB(255, 255, 255),
-		Button = Color3.fromRGB(220, 228, 240),
-		Text = Color3.fromRGB(18, 24, 38),
-		SubText = Color3.fromRGB(82, 95, 118),
-		Border = Color3.fromRGB(186, 198, 218),
-		Icon = Color3.fromRGB(30, 41, 59),
-		Accent = Color3.fromRGB(37, 99, 235),
-		GradA = Color3.fromRGB(59, 130, 246),
-		GradB = Color3.fromRGB(139, 92, 246),
-		Transparency = 0.06,
-	},
-	{
-		id = "Emerald",
-		name = "Emerald",
-		Bg = Color3.fromRGB(11, 26, 22),
-		Panel = Color3.fromRGB(16, 38, 32),
-		Card = Color3.fromRGB(22, 51, 43),
-		Button = Color3.fromRGB(6, 95, 70),
-		Text = Color3.fromRGB(236, 253, 245),
-		SubText = Color3.fromRGB(142, 212, 188),
-		Border = Color3.fromRGB(16, 185, 129),
-		Icon = Color3.fromRGB(167, 243, 208),
-		Accent = Color3.fromRGB(52, 211, 153),
-		GradA = Color3.fromRGB(16, 185, 129),
-		GradB = Color3.fromRGB(20, 184, 166),
-		Transparency = 0.08,
-	},
-	{
-		id = "Midnight",
-		name = "Midnight",
-		Bg = Color3.fromRGB(9, 13, 24),
-		Panel = Color3.fromRGB(14, 20, 36),
-		Card = Color3.fromRGB(20, 28, 48),
-		Button = Color3.fromRGB(30, 41, 68),
-		Text = Color3.fromRGB(238, 242, 255),
-		SubText = Color3.fromRGB(140, 154, 188),
-		Border = Color3.fromRGB(55, 72, 112),
-		Icon = Color3.fromRGB(199, 210, 254),
-		Accent = Color3.fromRGB(129, 140, 248),
-		GradA = Color3.fromRGB(79, 70, 229),
-		GradB = Color3.fromRGB(56, 189, 248),
-		Transparency = 0.08,
-	},
-	{
-		id = "Galaxy",
-		name = "Galaxy",
-		Bg = Color3.fromRGB(17, 12, 30),
-		Panel = Color3.fromRGB(25, 18, 44),
-		Card = Color3.fromRGB(34, 25, 58),
-		Button = Color3.fromRGB(76, 29, 149),
-		Text = Color3.fromRGB(248, 245, 255),
-		SubText = Color3.fromRGB(185, 168, 224),
-		Border = Color3.fromRGB(139, 92, 246),
-		Icon = Color3.fromRGB(221, 214, 254),
-		Accent = Color3.fromRGB(167, 139, 250),
-		GradA = Color3.fromRGB(139, 92, 246),
-		GradB = Color3.fromRGB(56, 189, 248),
-		Transparency = 0.09,
-	},
-	{
-		id = "Obsidian",
-		name = "Obsidian",
-		Bg = Color3.fromRGB(15, 15, 18),
-		Panel = Color3.fromRGB(22, 22, 26),
-		Card = Color3.fromRGB(30, 30, 35),
-		Button = Color3.fromRGB(44, 44, 52),
-		Text = Color3.fromRGB(244, 244, 246),
-		SubText = Color3.fromRGB(152, 152, 162),
-		Border = Color3.fromRGB(68, 68, 78),
-		Icon = Color3.fromRGB(212, 212, 216),
-		Accent = Color3.fromRGB(245, 158, 11),
-		GradA = Color3.fromRGB(245, 158, 11),
-		GradB = Color3.fromRGB(239, 68, 68),
-		Transparency = 0.07,
-	},
-	{
-		id = "Diamond",
-		name = "Diamond",
-		Bg = Color3.fromRGB(13, 24, 32),
-		Panel = Color3.fromRGB(19, 35, 46),
-		Card = Color3.fromRGB(26, 47, 61),
-		Button = Color3.fromRGB(36, 78, 102),
-		Text = Color3.fromRGB(240, 252, 255),
-		SubText = Color3.fromRGB(154, 214, 232),
-		Border = Color3.fromRGB(103, 232, 249),
-		Icon = Color3.fromRGB(207, 250, 254),
-		Accent = Color3.fromRGB(103, 232, 249),
-		GradA = Color3.fromRGB(103, 232, 249),
-		GradB = Color3.fromRGB(165, 180, 252),
-		Transparency = 0.09,
-	},
-	{
-		id = "CustomTheme",
-		name = "Custom Theme",
-		Bg = Color3.fromRGB(16, 19, 26),
-		Panel = Color3.fromRGB(24, 28, 38),
-		Card = Color3.fromRGB(31, 36, 49),
-		Button = Color3.fromRGB(43, 50, 68),
-		Text = Color3.fromRGB(242, 246, 255),
-		SubText = Color3.fromRGB(158, 169, 192),
-		Border = Color3.fromRGB(96, 165, 250),
-		Icon = Color3.fromRGB(214, 224, 245),
-		Accent = Color3.fromRGB(96, 165, 250),
-		GradA = Color3.fromRGB(56, 189, 248),
-		GradB = Color3.fromRGB(168, 85, 247),
-		Transparency = 0.08,
+		id = "emote_3",
+		name = { ar = "وقفة الثقة", en = "Power Pose" },
+		category = "Cool",
+		assetId = "",
+		catalog = true,
 	},
 }
 
-local function hexToColor3(hexStr: string): Color3?
-	local clean = tostring(hexStr):gsub("^%s*#", ""):gsub("%s*$", "")
-	if #clean ~= 6 then
+local BUILTIN_ANIMS = {
+	{
+		id = "anim_1",
+		name = { ar = "خمول الأبطال", en = "Hero Idle" },
+		category = "Idle",
+		assetId = "",
+		catalog = false,
+	},
+	{
+		id = "anim_2",
+		name = { ar = "حركة سريعة", en = "Quick Action" },
+		category = "Actions",
+		assetId = "",
+		catalog = false,
+	},
+}
+
+local CATS = { "Dance", "Greetings", "Cool", "Idle", "Actions", "Funny", "Happy", "Reactions" }
+local Items = { emote = {}, anim = {} }
+local Index = {}
+local OwnCache = {}
+local ThumbCache = {}
+
+local function normalizeId(val)
+	if val == nil then
 		return nil
 	end
-	local r = tonumber(clean:sub(1, 2), 16)
-	local g = tonumber(clean:sub(3, 4), 16)
-	local b = tonumber(clean:sub(5, 6), 16)
-	if not r or not g or not b then
+	local digits = tostring(val):match("^%s*rbxassetid://(%d+)%s*$") or tostring(val):match("^%s*(%d+)%s*$")
+	if digits and #digits > 0 and #digits <= 20 then
+		return digits
+	end
+	return nil
+end
+
+local function localizeField(v)
+	if type(v) == "table" then
+		local ar = tostring(v.ar or v.en or "")
+		local en = tostring(v.en or v.ar or "")
+		return { ar = ar, en = en }
+	end
+	local s = tostring(v or "")
+	return { ar = s, en = s }
+end
+
+local function itemTitle(it)
+	return it.name[Config.lang] or it.name.ar or it.name.en
+end
+
+local function createItem(kind, raw)
+	local id = tostring(raw.id or (kind .. "_" .. tostring(math.random(100000, 999999))))
+	local name = localizeField(raw.name)
+	local cat = tostring(raw.category or raw.cat or "Idle")
+	if not table.find(CATS, cat) then
+		cat = "Idle"
+	end
+	local assetId = normalizeId(raw.assetId)
+	local thumb = (type(raw.thumb) == "string" and raw.thumb ~= "") and raw.thumb or nil
+	if not thumb and assetId then
+		thumb = ("rbxthumb://type=Asset&id=%s&w=150&h=150"):format(assetId)
+	end
+	local item = {
+		kind = kind,
+		id = id,
+		key = kind .. ":" .. id,
+		name = name,
+		cat = cat,
+		assetId = assetId,
+		catalog = raw.catalog == true,
+		custom = raw.custom == true,
+		thumb = thumb,
+	}
+	item.searchText = string.lower(table.concat({
+		name.ar, name.en, cat, assetId or "", id
+	}, " "))
+	return item
+end
+
+local function loadLibrary()
+	Items.emote, Items.anim = {}, {}
+	Index = {}
+
+	local emoteSrc = BUILTIN_EMOTES
+	local animSrc = BUILTIN_ANIMS
+
+	if canFS then
+		local ok, content = pcall(readfile, EXTERNAL_FILE)
+		if ok and type(content) == "string" then
+			local okJson, parsed = pcall(HttpService.JSONDecode, HttpService, content)
+			if okJson and type(parsed) == "table" then
+				if type(parsed.emotes) == "table" and #parsed.emotes > 0 then
+					emoteSrc = parsed.emotes
+				end
+				if type(parsed.animations) == "table" and #parsed.animations > 0 then
+					animSrc = parsed.animations
+				end
+			end
+		end
+	end
+
+	for _, entry in ipairs(emoteSrc) do
+		local it = createItem("emote", entry)
+		table.insert(Items.emote, it)
+		Index[it.key] = it
+	end
+	for _, entry in ipairs(animSrc) do
+		local it = createItem("anim", entry)
+		table.insert(Items.anim, it)
+		Index[it.key] = it
+	end
+end
+
+-- Official Roblox MarketplaceService ownership verification (no bypass)
+local function checkOwned(item)
+	if not item.assetId then
 		return nil
 	end
-	return Color3.fromRGB(r, g, b)
-end
-
-local function color3ToHex(c: Color3): string
-	local r = math.clamp(math.round(c.R * 255), 0, 255)
-	local g = math.clamp(math.round(c.G * 255), 0, 255)
-	local b = math.clamp(math.round(c.B * 255), 0, 255)
-	return string.format("#%02X%02X%02X", r, g, b)
-end
-
--- ============================================================================
--- 5. EMOTE & ANIMATION LIBRARIES (NO INVENTED ASSET IDS)
--- ============================================================================
---[[
-    Each item supports:
-      id: string
-      name: string
-      description: string
-      iconKey: string (from IconRegistry)
-      category: string ("Dance", "Funny", "Happy", "Sad", "Cool", "Actions", "Idle", "Greetings", "Reactions")
-      assetId: number? (ONLY set real, verified Roblox animation/emote asset IDs; nil if unverified)
-      sourceType: "Emote" | "Animation"
-      isCatalogEmote: boolean?
-      isEquipped: boolean?
-]]
-local EmoteLibrary = {
-	-- Populate with verified Roblox emote/animation asset IDs when available.
-	-- Left empty intentionally so no unverified or fabricated IDs are shipped.
-}
-
-local AnimationLibrary = {
-	-- Populate with verified Roblox animation asset IDs when available.
-}
-
-local CATEGORIES = {
-	{ key = "All", icon = "Cat_All", l10n = "catAll" },
-	{ key = "Dance", icon = "Cat_Dance", l10n = "catDance" },
-	{ key = "Funny", icon = "Cat_Funny", l10n = "catFunny" },
-	{ key = "Happy", icon = "Cat_Happy", l10n = "catHappy" },
-	{ key = "Sad", icon = "Cat_Sad", l10n = "catSad" },
-	{ key = "Cool", icon = "Cat_Cool", l10n = "catCool" },
-	{ key = "Actions", icon = "Cat_Actions", l10n = "catActions" },
-	{ key = "Idle", icon = "Cat_Idle", l10n = "catIdle" },
-	{ key = "Greetings", icon = "Cat_Greetings", l10n = "catGreetings" },
-	{ key = "Reactions", icon = "Cat_Reactions", l10n = "catReactions" },
-	{ key = "Favorites", icon = "Cat_Favorites", l10n = "catFavorites" },
-	{ key = "Recent", icon = "Cat_Recent", l10n = "catRecent" },
-}
-
--- ============================================================================
--- 6. APPLICATION STATE & REACTIVE ENGINE
--- ============================================================================
-local State = {
-	LangCode = "en",
-	ThemeIndex = 1,
-	RgbSpeed = 1.0,
-	UIScale = 1.0,
-	FloatingTransparency = 0.08,
-	DisplayMode = "Grid", -- "Grid" | "Compact" | "Detailed"
-	SortMode = "Name", -- "Name" | "Category" | "Recent"
-	LazyLoading = true,
-	ActiveNav = "Emotes", -- "Emotes" | "Animations" | "Control" | "Favorites" | "Themes" | "Language" | "Settings"
-	ActiveCategory = "All",
-	SearchQuery = "",
-	RecentSearches = {},
-	Favorites = {}, -- [itemId] = true
-	RecentlyPlayed = {}, -- list of itemId
-	RecentlyViewed = {}, -- list of itemId
-	Collections = {}, -- { [collectionName] = { [itemId] = true } }
-	ActiveCollection = nil,
-	WindowOpen = true,
-	WindowMinimized = false,
-	NavCollapsed = false,
-	SelectedItem = nil,
-
-	-- Live Playback State (local character Animator only)
-	CurrentTrack = nil :: AnimationTrack?,
-	CurrentItem = nil,
-	PlaybackSpeed = 1.0,
-	PlaybackStatusKey = "statusIdle",
-	PlaybackDetail = "",
-	IsPlayingRequest = false,
-}
-
-local function getLang()
-	return Languages[State.LangCode] or Languages.en
-end
-
-local function t(key: string): string
-	local l = getLang()
-	return l[key] or Languages.en[key] or key
-end
-
-local function getTheme()
-	return Themes[State.ThemeIndex] or Themes[1]
-end
-
-local function pushRecent(list: { string }, id: string, maxLen: number)
-	for i = #list, 1, -1 do
-		if list[i] == id then
-			table.remove(list, i)
-		end
+	local numId = tonumber(item.assetId)
+	if not numId then
+		return nil
 	end
-	table.insert(list, 1, id)
-	while #list > maxLen do
-		table.remove(list)
+	if OwnCache[item.assetId] ~= nil then
+		return OwnCache[item.assetId]
 	end
-end
-
--- ============================================================================
--- 7. OFFICIAL ROBLOX CHARACTER & ANIMATION CONTROLLER (SAFE LOCAL ONLY)
--- ============================================================================
-local PlaybackController = {}
-local activeConnections: { RBXScriptConnection } = {}
-
-local function trackConnection(conn: RBXScriptConnection)
-	table.insert(activeConnections, conn)
-	return conn
-end
-
-local function getCharacterAnimator(): (Humanoid?, Animator?, string?)
-	local char = LocalPlayer and LocalPlayer.Character
-	if not char then
-		return nil, nil, "noCharacter"
-	end
-	local humanoid = char:FindFirstChildOfClass("Humanoid")
-	if not humanoid then
-		return nil, nil, "noCharacter"
-	end
-	local animator = humanoid:FindFirstChildOfClass("Animator")
-	if not animator then
-		-- Standard Roblox Animator creation on local Humanoid when missing
-		local ok, created = pcall(function()
-			local a = Instance.new("Animator")
-			a.Parent = humanoid
-			return a
-		end)
-		if ok and created then
-			animator = created
-		end
-	end
-	if not animator then
-		return humanoid, nil, "noAnimator"
-	end
-	return humanoid, animator, nil
-end
-
-local function verifyAssetId(assetId: any): (boolean, number?, string?)
-	if type(assetId) == "string" then
-		assetId = tonumber(assetId)
-	end
-	if type(assetId) ~= "number" or assetId <= 0 or math.floor(assetId) ~= assetId then
-		return false, nil, "invalidAsset"
-	end
-
-	-- Query Roblox catalog / product info legitimately when possible
-	local ok, info = pcall(function()
-		return MarketplaceService:GetProductInfo(assetId, Enum.InfoType.Asset)
+	local ok, result = pcall(function()
+		return MarketplaceService:PlayerOwnsAsset(LocalPlayer, numId)
 	end)
-	if not ok or type(info) ~= "table" then
-		return false, assetId, "invalidAsset"
+	if ok and type(result) == "boolean" then
+		OwnCache[item.assetId] = result
+		return result
 	end
-
-	-- AssetTypeId 61 = EmoteAnimation, 24 = Animation
-	if info.AssetTypeId ~= 61 and info.AssetTypeId ~= 24 then
-		return false, assetId, "invalidAsset"
-	end
-
-	return true, assetId, nil
+	return nil
 end
 
-function PlaybackController.Stop(notify: boolean?)
-	if State.CurrentTrack then
+--// ===== PLAYBACK ENGINE =====
+local PB = {
+	track = nil,
+	anim = nil,
+	item = nil,
+	statusKey = "stopped",
+	busy = false,
+}
+local StatusCallbacks = {}
+
+local function setStatus(key, extra)
+	PB.statusKey = key
+	local txt = L(key) .. (extra and (" · " .. extra) or "")
+	for _, cb in ipairs(StatusCallbacks) do
+		pcall(cb, txt)
+	end
+end
+
+local function stopCurrentAnim()
+	if PB.track then
 		pcall(function()
-			State.CurrentTrack:Stop(0.15)
-			State.CurrentTrack:Destroy()
+			PB.track:Stop(0.12)
 		end)
-		State.CurrentTrack = nil
 	end
-	State.PlaybackStatusKey = "statusIdle"
-	State.PlaybackDetail = ""
-	if notify and notifyUI then
-		notifyUI(t("stop"), t("statusIdle"))
-	end
-	if refreshControlCenter then
-		refreshControlCenter()
-	end
+	PlayMaid:Clean()
+	PB.track = nil
+	PB.anim = nil
 end
 
-function PlaybackController.PlayItem(item: table, isRestart: boolean?)
-	if State.IsPlayingRequest then
+local function pushRecent(item)
+	for i = #Config.recent, 1, -1 do
+		if Config.recent[i] == item.key then
+			table.remove(Config.recent, i)
+		end
+	end
+	table.insert(Config.recent, 1, item.key)
+	while #Config.recent > 25 do
+		table.remove(Config.recent)
+	end
+	saveConfig()
+end
+
+local notify -- forward declared
+
+local function playItem(item)
+	if PB.busy then
 		return
 	end
-	State.IsPlayingRequest = true
-
-	local function finish(ok: boolean, statusKey: string, detail: string)
-		State.IsPlayingRequest = false
-		State.PlaybackStatusKey = statusKey
-		State.PlaybackDetail = detail
-		if refreshControlCenter then
-			refreshControlCenter()
-		end
-		if notifyUI then
-			notifyUI(ok and t("statusPlaying") or t("statusFailed"), detail)
-		end
-	end
-
-	if isRestart and State.CurrentItem and State.CurrentItem.id == item.id and State.CurrentTrack then
-		local okRestart = pcall(function()
-			State.CurrentTrack:Stop(0.05)
-			State.CurrentTrack.TimePosition = 0
-			State.CurrentTrack:AdjustSpeed(State.PlaybackSpeed)
-			State.CurrentTrack:Play(0.1)
-		end)
-		if okRestart then
-			finish(true, "statusPlaying", item.name or item.id)
-		else
-			finish(false, "statusFailed", t("invalidAsset"))
-		end
+	if not item or not item.assetId then
+		setStatus("noId", item and itemTitle(item) or nil)
+		notify(L("noId"))
 		return
 	end
 
-	local valid, numericId, errKey = verifyAssetId(item.assetId)
-	if not valid or not numericId then
-		finish(false, "statusUnavailable", (item.name or "Item") .. " — " .. t(errKey or "invalidAsset"))
+	-- Enforce official ownership check when marked as catalog item
+	if item.catalog then
+		local owned = checkOwned(item)
+		if owned == false then
+			setStatus("notOwned", itemTitle(item))
+			notify(L("notOwned") .. ": " .. itemTitle(item))
+			return
+		end
+	end
+
+	local char = LocalPlayer.Character
+	local hum = char and char:FindFirstChildOfClass("Humanoid")
+	if not hum then
+		setStatus("noChar")
+		notify(L("noChar"))
 		return
 	end
 
-	local _, animator, charErr = getCharacterAnimator()
+	local animator = hum:FindFirstChildOfClass("Animator")
 	if not animator then
-		finish(false, "statusFailed", (item.name or "Item") .. " — " .. t(charErr or "noAnimator"))
-		return
+		animator = Instance.new("Animator")
+		animator.Parent = hum
 	end
 
-	-- Stop previous track cleanly before starting a new one
-	if State.CurrentTrack then
-		pcall(function()
-			State.CurrentTrack:Stop(0.1)
-			State.CurrentTrack:Destroy()
-		end)
-		State.CurrentTrack = nil
-	end
+	PB.busy = true
+	stopCurrentAnim()
+	PB.item = item
+	setStatus("loading", itemTitle(item))
 
 	local anim = Instance.new("Animation")
-	anim.AnimationId = "rbxassetid://" .. tostring(numericId)
-
-	local loadOk, trackOrErr = pcall(function()
+	anim.AnimationId = "rbxassetid://" .. item.assetId
+	local okLoad, track = pcall(function()
 		return animator:LoadAnimation(anim)
 	end)
-	anim:Destroy()
 
-	if not loadOk or not trackOrErr then
-		finish(false, "statusFailed", (item.name or "Item") .. " — " .. t("invalidAsset"))
+	if not okLoad or not track then
+		anim:Destroy()
+		PB.busy = false
+		setStatus("failed", itemTitle(item))
+		notify(L("failed"))
 		return
 	end
 
-	local track: AnimationTrack = trackOrErr
-	local playOk = pcall(function()
-		track:AdjustSpeed(State.PlaybackSpeed)
-		track:Play(0.15)
+	PB.anim = anim
+	PB.track = track
+	PlayMaid:Add(anim)
+
+	track.Priority = Enum.AnimationPriority.Action
+	track.Looped = Config.loop
+	pcall(function()
+		track:AdjustSpeed(Config.speed)
 	end)
 
-	if not playOk then
-		pcall(function()
-			track:Destroy()
-		end)
-		finish(false, "statusFailed", (item.name or "Item") .. " — " .. t("statusFailed"))
+	PlayMaid:Add(track.Stopped:Connect(function()
+		if PB.track == track then
+			PB.track = nil
+			setStatus("stopped")
+		end
+	end))
+
+	local startClock = os.clock()
+	while track.Length == 0 and (os.clock() - startClock) < 2.5 do
+		task.wait(0.05)
+	end
+
+	if track.Length == 0 then
+		stopCurrentAnim()
+		PB.busy = false
+		setStatus("failed", itemTitle(item))
+		notify(L("failed"))
 		return
 	end
 
-	State.CurrentTrack = track
-	State.CurrentItem = item
-	pushRecent(State.RecentlyPlayed, item.id, 30)
-
-	track.Stopped:Once(function()
-		if State.CurrentTrack == track then
-			State.CurrentTrack = nil
-			State.PlaybackStatusKey = "statusIdle"
-			State.PlaybackDetail = ""
-			if refreshControlCenter then
-				refreshControlCenter()
-			end
-		end
+	pcall(function()
+		track:Play(0.1)
 	end)
-
-	finish(true, "statusPlaying", string.format("%s (#%d)", item.name or item.id, numericId))
+	PB.busy = false
+	setStatus("playing", itemTitle(item))
+	pushRecent(item)
+	notify(L("playing") .. ": " .. itemTitle(item))
 end
 
-function PlaybackController.SetSpeed(speed: number)
-	State.PlaybackSpeed = math.clamp(speed, 0.25, 2.5)
-	if State.CurrentTrack then
-		pcall(function()
-			State.CurrentTrack:AdjustSpeed(State.PlaybackSpeed)
-		end)
-	end
-	if refreshControlCenter then
-		refreshControlCenter()
-	end
-end
-
-function PlaybackController.Restart()
-	if State.CurrentItem then
-		PlaybackController.PlayItem(State.CurrentItem, true)
-	end
-end
-
--- ============================================================================
--- 8. SEARCH ENGINE (FAST, INDEXED, MULTI-FIELD, SUGGESTIONS & HISTORY)
--- ============================================================================
-local SearchEngine = {}
-
-function SearchEngine.GetPoolForNav(nav: string): { table }
-	if nav == "Animations" then
-		return AnimationLibrary
-	end
-	-- Default "Emotes" or combined view
-	return EmoteLibrary
-end
-
-function SearchEngine.Filter(pool: { table }, query: string, category: string, sortMode: string): { table }
-	local q = string.lower((query or ""):gsub("^%s+", ""):gsub("%s+$", ""))
-	local results = {}
-
-	for i = 1, #pool do
-		local item = pool[i]
-		local matchCat = true
-
-		if category == "Favorites" then
-			matchCat = State.Favorites[item.id] == true
-		elseif category == "Recent" then
-			matchCat = table.find(State.RecentlyPlayed, item.id) ~= nil or table.find(State.RecentlyViewed, item.id) ~= nil
-		elseif category ~= "All" and category ~= nil and category ~= "" then
-			matchCat = string.lower(tostring(item.category or "")) == string.lower(category)
-		end
-
-		if matchCat then
-			if q == "" then
-				table.insert(results, item)
-			else
-				local nameStr = string.lower(tostring(item.name or ""))
-				local catStr = string.lower(tostring(item.category or ""))
-				local descStr = string.lower(tostring(item.description or ""))
-				local idStr = tostring(item.assetId or "")
-
-				if string.find(nameStr, q, 1, true)
-					or string.find(catStr, q, 1, true)
-					or string.find(descStr, q, 1, true)
-					or (idStr ~= "" and string.find(idStr, q, 1, true))
-				then
-					table.insert(results, item)
-				end
-			end
+--// ===== WIND UI ROOT & THEME SYSTEM =====
+local function getGuiRoot()
+	if typeof(gethui) == "function" then
+		local ok, h = pcall(gethui)
+		if ok and typeof(h) == "Instance" then
+			return h
 		end
 	end
-
-	if sortMode == "Name" then
-		table.sort(results, function(a, b)
-			return tostring(a.name or "") < tostring(b.name or "")
-		end)
-	elseif sortMode == "Category" then
-		table.sort(results, function(a, b)
-			local ca, cb = tostring(a.category or ""), tostring(b.category or "")
-			if ca == cb then
-				return tostring(a.name or "") < tostring(b.name or "")
-			end
-			return ca < cb
-		end)
-	elseif sortMode == "Recent" then
-		table.sort(results, function(a, b)
-			local ia = table.find(State.RecentlyPlayed, a.id) or 9999
-			local ib = table.find(State.RecentlyPlayed, b.id) or 9999
-			return ia < ib
-		end)
+	local okCg, cg = pcall(function()
+		return CoreGui
+	end)
+	if okCg and cg then
+		return cg
 	end
-
-	return results
+	return LocalPlayer:WaitForChild("PlayerGui")
 end
 
-function SearchEngine.GetSuggestions(pool: { table }, query: string): { string }
-	local q = string.lower((query or ""):gsub("^%s+", ""):gsub("%s+$", ""))
-	local out = {}
-	local seen = {}
+local RootGui = Instance.new("ScreenGui")
+RootGui.Name = "ALAWI_EMOTE_WIND"
+RootGui.ResetOnSpawn = false
+RootGui.IgnoreGuiInset = true
+RootGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+do
+	local old = getGuiRoot():FindFirstChild("ALAWI_EMOTE_WIND")
+	if old then
+		old:Destroy()
+	end
+end
+RootGui.Parent = getGuiRoot()
+GlobalMaid:Add(RootGui)
 
-	for _, c in ipairs(CATEGORIES) do
-		local label = t(c.l10n)
-		if q == "" or string.find(string.lower(label), q, 1, true) then
-			if not seen[label] then
-				seen[label] = true
-				table.insert(out, label)
-				if #out >= 5 then
-					return out
-				end
-			end
+local ThemeBindings = {}
+local function bindColor(inst, prop, colorKey)
+	table.insert(ThemeBindings, { inst = inst, prop = prop, key = colorKey })
+	local th = THEMES[Config.theme] or THEMES["Wind Obsidian"]
+	inst[prop] = th[colorKey]
+end
+
+local function applyTheme()
+	local th = THEMES[Config.theme] or THEMES["Wind Obsidian"]
+	for i = #ThemeBindings, 1, -1 do
+		local b = ThemeBindings[i]
+		if b.inst and b.inst.Parent then
+			b.inst[b.prop] = th[b.key]
+		else
+			table.remove(ThemeBindings, i)
 		end
 	end
-
-	for i = 1, math.min(#pool, 40) do
-		local n = tostring(pool[i].name or "")
-		if n ~= "" and (q == "" or string.find(string.lower(n), q, 1, true)) and not seen[n] then
-			seen[n] = true
-			table.insert(out, n)
-			if #out >= 5 then
-				return out
-			end
-		end
-	end
-
-	return out
 end
 
--- ============================================================================
--- 9. UI BUILDER & MOBILE-FIRST RESPONSIVE SYSTEM
--- ============================================================================
-if TargetParent and TargetParent:FindFirstChild("AlawiEmoteStudioV1_GUI") then
-	TargetParent.AlawiEmoteStudioV1_GUI:Destroy()
-end
-
-local ScreenGui = Instance.new("ScreenGui")
-ScreenGui.Name = "AlawiEmoteStudioV1_GUI"
-ScreenGui.ResetOnSpawn = false
-ScreenGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
-ScreenGui.IgnoreGuiInset = true
-ScreenGui.Parent = TargetParent
-
-local RootScale = Instance.new("UIScale")
-RootScale.Scale = State.UIScale
-RootScale.Parent = ScreenGui
-
-local function round(obj: GuiObject, radius: number)
+local function addCorner(parent, px)
 	local c = Instance.new("UICorner")
-	c.CornerRadius = UDim.new(0, radius)
-	c.Parent = obj
+	c.CornerRadius = UDim.new(0, px)
+	c.Parent = parent
 	return c
 end
 
-local function stroke(obj: GuiObject, color: Color3, thickness: number?, transparency: number?)
+local function addStroke(parent, colorKey, thickness)
 	local s = Instance.new("UIStroke")
-	s.Color = color
-	s.Thickness = thickness or 1.5
-	s.Transparency = transparency or 0.25
+	s.Thickness = thickness or 1
 	s.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
-	s.Parent = obj
+	s.Parent = parent
+	bindColor(s, "Color", colorKey or "stroke")
 	return s
 end
 
-local function attachRgbBorder(obj: GuiObject, thickness: number?)
-	local s = stroke(obj, Color3.fromRGB(255, 255, 255), thickness or 2, 0.15)
-	local grad = Instance.new("UIGradient")
-	grad.Color = ColorSequence.new({
-		ColorSequenceKeypoint.new(0, Color3.fromRGB(56, 189, 248)),
-		ColorSequenceKeypoint.new(0.33, Color3.fromRGB(168, 85, 247)),
-		ColorSequenceKeypoint.new(0.66, Color3.fromRGB(52, 211, 153)),
-		ColorSequenceKeypoint.new(1, Color3.fromRGB(56, 189, 248)),
-	})
-	grad.Rotation = 0
-	grad.Parent = s
-	return s, grad
-end
+local function makeIcon(parent, iconName, sizePx, colorKey)
+	local holder = Instance.new("Frame")
+	holder.BackgroundTransparency = 1
+	holder.Size = UDim2.fromOffset(sizePx, sizePx)
+	holder.Parent = parent
 
-local function makeDraggable(dragHandle: GuiObject, targetWindow: GuiObject, onDragEnd: (() -> ())?)
-	local dragging = false
-	local dragInput: InputObject? = nil
-	local startPos: Vector2? = nil
-	local startWinPos: UDim2? = nil
-
-	local function clampToViewport(pos: UDim2): UDim2
-		local vp = workspace.CurrentCamera and workspace.CurrentCamera.ViewportSize or Vector2.new(1280, 720)
-		local scale = math.max(State.UIScale, 0.5)
-		local w = targetWindow.AbsoluteSize.X * scale
-		local h = targetWindow.AbsoluteSize.Y * scale
-		local maxX = math.max(8, vp.X - w - 8)
-		local maxY = math.max(8, vp.Y - h - 8)
-		local clampedX = math.clamp(pos.X.Offset, 8, maxX)
-		local clampedY = math.clamp(pos.Y.Offset, 8, maxY)
-		return UDim2.new(0, clampedX, 0, clampedY)
+	local asset = ICON_MAP[iconName]
+	if asset and asset ~= "" then
+		local img = Instance.new("ImageLabel")
+		img.BackgroundTransparency = 1
+		img.Size = UDim2.fromScale(1, 1)
+		img.Image = asset
+		img.Parent = holder
+		bindColor(img, "ImageColor3", colorKey or "text")
+		return holder, img
 	end
 
-	trackConnection(dragHandle.InputBegan:Connect(function(input: InputObject)
-		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
-			dragging = true
-			dragInput = input
-			startPos = Vector2.new(input.Position.X, input.Position.Y)
-			startWinPos = targetWindow.Position
-		end
-	end))
-
-	trackConnection(UserInputService.InputChanged:Connect(function(input: InputObject)
-		if dragging and input == dragInput and startPos and startWinPos then
-			if input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch then
-				local delta = Vector2.new(input.Position.X, input.Position.Y) - startPos
-				local scale = math.max(State.UIScale, 0.5)
-				local nextPos = UDim2.new(
-					0,
-					startWinPos.X.Offset + (delta.X / scale),
-					0,
-					startWinPos.Y.Offset + (delta.Y / scale)
-				)
-				targetWindow.Position = clampToViewport(nextPos)
-			end
-		end
-	end))
-
-	trackConnection(UserInputService.InputEnded:Connect(function(input: InputObject)
-		if input == dragInput then
-			dragging = false
-			dragInput = nil
-			targetWindow.Position = clampToViewport(targetWindow.Position)
-			if onDragEnd then
-				onDragEnd()
-			end
-		end
-	end))
+	local fallback = Instance.new("TextLabel")
+	fallback.BackgroundTransparency = 1
+	fallback.Size = UDim2.fromScale(1, 1)
+	fallback.Text = "•"
+	fallback.Font = Enum.Font.GothamBold
+	fallback.TextSize = math.max(12, sizePx - 2)
+	fallback.Parent = holder
+	bindColor(fallback, "TextColor3", colorKey or "text")
+	return holder, fallback
 end
 
--- Notification Banner (Top)
-local ToastHolder = Instance.new("Frame")
-ToastHolder.Name = "ToastHolder"
-ToastHolder.Size = UDim2.new(0, 320, 0, 62)
-ToastHolder.Position = UDim2.new(0.5, -160, 0, 14)
-ToastHolder.BackgroundTransparency = 1
-ToastHolder.ZIndex = 50
-ToastHolder.Parent = ScreenGui
+-- Toast notification (non-blocking)
+local activeToast
+notify = function(msg)
+	if activeToast then
+		pcall(function()
+			activeToast:Destroy()
+		end)
+		activeToast = nil
+	end
+	local toast = Instance.new("Frame")
+	toast.AnchorPoint = Vector2.new(0.5, 1)
+	toast.Position = UDim2.new(0.5, 0, 1, -20)
+	toast.Size = UDim2.fromOffset(math.min(360, Camera.ViewportSize.X - 28), 42)
+	toast.ZIndex = 90
+	toast.Parent = RootGui
+	addCorner(toast, 12)
+	addStroke(toast, "accent", 1.2)
+	bindColor(toast, "BackgroundColor3", "card")
 
-local ToastCard = Instance.new("Frame")
-ToastCard.Size = UDim2.new(1, 0, 1, 0)
-ToastCard.Visible = false
-ToastCard.ZIndex = 51
-ToastCard.Parent = ToastHolder
-round(ToastCard, 18)
-local toastStroke, toastRgb = attachRgbBorder(ToastCard, 1.5)
+	local lbl = Instance.new("TextLabel")
+	lbl.BackgroundTransparency = 1
+	lbl.Size = UDim2.new(1, -16, 1, 0)
+	lbl.Position = UDim2.fromOffset(8, 0)
+	lbl.Font = Enum.Font.GothamMedium
+	lbl.TextSize = 13
+	lbl.TextTruncate = Enum.TextTruncate.AtEnd
+	lbl.Text = msg
+	lbl.Parent = toast
+	bindColor(lbl, "TextColor3", "text")
 
-local ToastTitle = Instance.new("TextLabel")
-ToastTitle.Size = UDim2.new(1, -24, 0, 22)
-ToastTitle.Position = UDim2.new(0, 12, 0, 8)
-ToastTitle.BackgroundTransparency = 1
-ToastTitle.Font = Enum.Font.GothamBold
-ToastTitle.TextSize = 14
-ToastTitle.TextXAlignment = Enum.TextXAlignment.Left
-ToastTitle.ZIndex = 52
-ToastTitle.Parent = ToastCard
-
-local ToastBody = Instance.new("TextLabel")
-ToastBody.Size = UDim2.new(1, -24, 0, 20)
-ToastBody.Position = UDim2.new(0, 12, 0, 30)
-ToastBody.BackgroundTransparency = 1
-ToastBody.Font = Enum.Font.Gotham
-ToastBody.TextSize = 12
-ToastBody.TextXAlignment = Enum.TextXAlignment.Left
-ToastBody.TextTruncate = Enum.TextTruncate.AtEnd
-ToastBody.ZIndex = 52
-ToastTitle.Parent = ToastCard
-ToastBody.Parent = ToastCard
-
-local toastSeq = 0
-function notifyUI(titleText: string, bodyText: string)
-	toastSeq += 1
-	local currentSeq = toastSeq
-	ToastTitle.Text = tostring(titleText)
-	ToastBody.Text = tostring(bodyText)
-	ToastCard.Visible = true
-	ToastCard.Position = UDim2.new(0, 0, 0, -16)
-	TweenService:Create(ToastCard, TweenInfo.new(0.22, Enum.EasingStyle.Quint, Enum.EasingDirection.Out), {
-		Position = UDim2.new(0, 0, 0, 0),
-	}):Play()
-
-	task.delay(2.6, function()
-		if toastSeq == currentSeq and ToastCard then
-			local tw = TweenService:Create(ToastCard, TweenInfo.new(0.2, Enum.EasingStyle.Quint, Enum.EasingDirection.In), {
-				Position = UDim2.new(0, 0, 0, -16),
-			})
-			tw:Play()
-			tw.Completed:Once(function()
-				if toastSeq == currentSeq then
-					ToastCard.Visible = false
-				end
+	activeToast = toast
+	task.delay(2.2, function()
+		if activeToast == toast then
+			activeToast = nil
+			pcall(function()
+				toast:Destroy()
 			end)
 		end
 	end)
 end
 
--- Independent Floating Button (Circular + RGB Border + Draggable)
-local FloatingBtn = Instance.new("ImageButton")
-FloatingBtn.Name = "AlawiFloatingButton"
-FloatingBtn.Size = UDim2.new(0, 58, 0, 58)
-FloatingBtn.Position = UDim2.new(0, 18, 0, 120)
-FloatingBtn.AutoButtonColor = false
-FloatingBtn.ZIndex = 40
-FloatingBtn.Parent = ScreenGui
-round(FloatingBtn, 999)
-local _, floatRgb = attachRgbBorder(FloatingBtn, 2.2)
-
-local FloatIcon = Instance.new("ImageLabel")
-FloatIcon.Size = UDim2.new(0, 28, 0, 28)
-FloatIcon.Position = UDim2.new(0.5, -14, 0.5, -14)
-FloatIcon.BackgroundTransparency = 1
-FloatIcon.ScaleType = Enum.ScaleType.Fit
-FloatIcon.ZIndex = 41
-FloatIcon.Parent = FloatingBtn
-
-local FloatFallback = Instance.new("TextLabel")
-FloatFallback.Size = UDim2.new(1, 0, 1, 0)
-FloatFallback.BackgroundTransparency = 1
-FloatFallback.Font = Enum.Font.GothamBlack
-FloatFallback.Text = "A"
-FloatFallback.TextSize = 20
-FloatFallback.ZIndex = 41
-FloatFallback.Parent = FloatingBtn
-
--- Main Window (Fully Rounded Glass Panel)
+--// ===== WIND UI MAIN WINDOW =====
 local MainWindow = Instance.new("Frame")
-MainWindow.Name = "AlawiMainWindow"
-MainWindow.Size = UDim2.new(0, 780, 0, 520)
-MainWindow.Position = UDim2.new(0, 96, 0, 72)
+MainWindow.Name = "WindMainWindow"
+MainWindow.AnchorPoint = Vector2.new(0.5, 0.5)
+MainWindow.Position = UDim2.fromScale(0.5, 0.5)
+MainWindow.Size = UDim2.fromOffset(740, 480)
 MainWindow.ClipsDescendants = true
+MainWindow.Visible = false
 MainWindow.ZIndex = 10
-MainWindow.Parent = ScreenGui
-round(MainWindow, 24)
-local _, winRgb = attachRgbBorder(MainWindow, 2)
+MainWindow.Parent = RootGui
+addCorner(MainWindow, 16)
+addStroke(MainWindow, "stroke", 1.2)
+bindColor(MainWindow, "BackgroundColor3", "bg")
 
-local MainGradient = Instance.new("UIGradient")
-MainGradient.Rotation = 35
-MainGradient.Parent = MainWindow
+local WinScale = Instance.new("UIScale")
+WinScale.Scale = Config.scale
+WinScale.Parent = MainWindow
 
--- Top Bar
+-- Topbar
 local TopBar = Instance.new("Frame")
 TopBar.Name = "TopBar"
-TopBar.Size = UDim2.new(1, 0, 0, 52)
+TopBar.Size = UDim2.new(1, 0, 0, 50)
 TopBar.BorderSizePixel = 0
-TopBar.ZIndex = 15
+TopBar.ZIndex = 12
 TopBar.Parent = MainWindow
-round(TopBar, 24)
+bindColor(TopBar, "BackgroundColor3", "sidebar")
 
-local BrandLabel = Instance.new("TextLabel")
-BrandLabel.Size = UDim2.new(0.65, -16, 1, 0)
-BrandLabel.Position = UDim2.new(0, 16, 0, 0)
-BrandLabel.BackgroundTransparency = 1
-BrandLabel.Font = Enum.Font.GothamBold
-BrandLabel.TextSize = 15
-BrandLabel.TextXAlignment = Enum.TextXAlignment.Left
-BrandLabel.TextTruncate = Enum.TextTruncate.AtEnd
-BrandLabel.ZIndex = 16
-BrandLabel.Parent = TopBar
+makeIcon(TopBar, "Wind", 20, "accent").Position = UDim2.fromOffset(14, 15)
 
-local WinControls = Instance.new("Frame")
-WinControls.Size = UDim2.new(0, 124, 0, 34)
-WinControls.Position = UDim2.new(1, -134, 0.5, -17)
-WinControls.BackgroundTransparency = 1
-WinControls.ZIndex = 16
-WinControls.Parent = TopBar
+local TitleLbl = Instance.new("TextLabel")
+TitleLbl.BackgroundTransparency = 1
+TitleLbl.Position = UDim2.fromOffset(42, 7)
+TitleLbl.Size = UDim2.new(0.6, 0, 0, 20)
+TitleLbl.Font = Enum.Font.GothamBold
+TitleLbl.TextSize = 15
+TitleLbl.TextXAlignment = Enum.TextXAlignment.Left
+TitleLbl.Text = L("title")
+TitleLbl.Parent = TopBar
+bindColor(TitleLbl, "TextColor3", "text")
 
-local NavToggleBtn = Instance.new("TextButton")
-NavToggleBtn.Size = UDim2.new(0, 36, 0, 34)
-NavToggleBtn.Position = UDim2.new(0, 0, 0, 0)
-NavToggleBtn.Font = Enum.Font.GothamBold
-NavToggleBtn.Text = "≡"
-NavToggleBtn.TextSize = 16
-NavToggleBtn.ZIndex = 17
-NavToggleBtn.Parent = WinControls
-round(NavToggleBtn, 12)
+local SubLbl = Instance.new("TextLabel")
+SubLbl.BackgroundTransparency = 1
+SubLbl.Position = UDim2.fromOffset(42, 26)
+SubLbl.Size = UDim2.new(0.6, 0, 0, 16)
+SubLbl.Font = Enum.Font.Gotham
+TitleLbl.TextXAlignment = Enum.TextXAlignment.Left
+SubLbl.TextXAlignment = Enum.TextXAlignment.Left
+SubLbl.TextSize = 11
+SubLbl.Text = L("subtitle")
+SubLbl.Parent = TopBar
+bindColor(SubLbl, "TextColor3", "sub")
 
-local MinBtn = Instance.new("TextButton")
-MinBtn.Size = UDim2.new(0, 36, 0, 34)
-MinBtn.Position = UDim2.new(0, 42, 0, 0)
-MinBtn.Font = Enum.Font.GothamBold
-MinBtn.Text = "—"
-MinBtn.TextSize = 14
-MinBtn.ZIndex = 17
-MinBtn.Parent = WinControls
-round(MinBtn, 12)
+local function topActionBtn(iconName, offsetX, onClick)
+	local b = Instance.new("TextButton")
+	b.AnchorPoint = Vector2.new(1, 0.5)
+	b.Position = UDim2.new(1, offsetX, 0.5, 0)
+	b.Size = UDim2.fromOffset(32, 32)
+	b.Text = ""
+	b.AutoButtonColor = true
+	b.ZIndex = 13
+	b.Parent = TopBar
+	addCorner(b, 8)
+	bindColor(b, "BackgroundColor3", "card")
+	makeIcon(b, iconName, 15, "text").Position = UDim2.fromOffset(8, 8)
+	b.Activated:Connect(onClick)
+	return b
+end
 
-local CloseBtn = Instance.new("TextButton")
-CloseBtn.Size = UDim2.new(0, 36, 0, 34)
-CloseBtn.Position = UDim2.new(0, 84, 0, 0)
-CloseBtn.Font = Enum.Font.GothamBold
-CloseBtn.Text = "✕"
-CloseBtn.TextSize = 14
-CloseBtn.ZIndex = 17
-CloseBtn.Parent = WinControls
-round(CloseBtn, 12)
+local isOpen = false
+local function setWindowVisible(state)
+	isOpen = state
+	if state then
+		MainWindow.Visible = true
+		WinScale.Scale = Config.scale * 0.9
+		TweenService:Create(WinScale, TweenInfo.new(0.18, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {
+			Scale = Config.scale,
+		}):Play()
+	else
+		local tw = TweenService:Create(WinScale, TweenInfo.new(0.14, Enum.EasingStyle.Quad, Enum.EasingDirection.In), {
+			Scale = Config.scale * 0.9,
+		})
+		tw:Play()
+		tw.Completed:Connect(function()
+			if not isOpen then
+				MainWindow.Visible = false
+			end
+		end)
+	end
+end
 
--- Body Container (Sidebar + Content)
-local BodyFrame = Instance.new("Frame")
-BodyFrame.Name = "BodyFrame"
-BodyFrame.Size = UDim2.new(1, -16, 1, -64)
-BodyFrame.Position = UDim2.new(0, 8, 0, 58)
-BodyFrame.BackgroundTransparency = 1
-BodyFrame.ZIndex = 12
-BodyFrame.Parent = MainWindow
+topActionBtn("Minimize", -48, function()
+	setWindowVisible(false)
+end)
 
-local Sidebar = Instance.new("ScrollingFrame")
-Sidebar.Name = "Sidebar"
-Sidebar.Size = UDim2.new(0, 184, 1, 0)
-Sidebar.Position = UDim2.new(0, 0, 0, 0)
-Sidebar.ScrollBarThickness = 3
-Sidebar.CanvasSize = UDim2.new(0, 0, 0, 0)
-Sidebar.AutomaticCanvasSize = Enum.AutomaticSize.Y
-Sidebar.BorderSizePixel = 0
-Sidebar.ZIndex = 13
-Sidebar.Parent = BodyFrame
-round(Sidebar, 20)
+topActionBtn("Close", -12, function()
+	setWindowVisible(false)
+end)
 
-local SidebarLayout = Instance.new("UIListLayout")
-SidebarLayout.Padding = UDim.new(0, 6)
-SidebarLayout.SortOrder = Enum.SortOrder.LayoutOrder
-SidebarLayout.Parent = Sidebar
+-- Smooth drag for TopBar (Mouse & Touch)
+do
+	local dragging = false
+	local dragStart, startPos
+	GlobalMaid:Add(TopBar.InputBegan:Connect(function(inp)
+		local t = inp.UserInputType
+		if t == Enum.UserInputType.MouseButton1 or t == Enum.UserInputType.Touch then
+			dragging = true
+			dragStart = inp.Position
+			startPos = MainWindow.Position
+		end
+	end))
+	GlobalMaid:Add(UserInputService.InputChanged:Connect(function(inp)
+		if not dragging then
+			return
+		end
+		local t = inp.UserInputType
+		if t == Enum.UserInputType.MouseMovement or t == Enum.UserInputType.Touch then
+			local delta = inp.Position - dragStart
+			MainWindow.Position = UDim2.new(
+				startPos.X.Scale,
+				startPos.X.Offset + delta.X,
+				startPos.Y.Scale,
+				startPos.Y.Offset + delta.Y
+			)
+		end
+	end))
+	GlobalMaid:Add(UserInputService.InputEnded:Connect(function(inp)
+		local t = inp.UserInputType
+		if t == Enum.UserInputType.MouseButton1 or t == Enum.UserInputType.Touch then
+			dragging = false
+		end
+	end))
+end
 
-local SidebarPad = Instance.new("UIPadding")
-SidebarPad.PaddingTop = UDim.new(0, 8)
-SidebarPad.PaddingBottom = UDim.new(0, 8)
-SidebarPad.PaddingLeft = UDim.new(0, 8)
-SidebarPad.PaddingRight = UDim.new(0, 8)
-SidebarPad.Parent = Sidebar
+-- Sidebar (Wind UI left navigation)
+local SideBar = Instance.new("Frame")
+SideBar.Name = "SideBar"
+SideBar.Position = UDim2.fromOffset(0, 50)
+SideBar.Size = UDim2.new(0, 175, 1, -50)
+SideBar.BorderSizePixel = 0
+SideBar.ZIndex = 11
+SideBar.Parent = MainWindow
+bindColor(SideBar, "BackgroundColor3", "sidebar")
 
-local ContentPanel = Instance.new("Frame")
-ContentPanel.Name = "ContentPanel"
-ContentPanel.Size = UDim2.new(1, -192, 1, 0)
-ContentPanel.Position = UDim2.new(0, 192, 0, 0)
-ContentPanel.BorderSizePixel = 0
-ContentPanel.ZIndex = 13
-ContentPanel.Parent = BodyFrame
-round(ContentPanel, 20)
+local SideList = Instance.new("UIListLayout")
+SideList.Padding = UDim.new(0, 6)
+SideList.SortOrder = Enum.SortOrder.LayoutOrder
+SideList.Parent = SideBar
 
--- Search & Display Toolbar inside ContentPanel
-local Toolbar = Instance.new("Frame")
-Toolbar.Name = "Toolbar"
-Toolbar.Size = UDim2.new(1, -16, 0, 44)
-Toolbar.Position = UDim2.new(0, 8, 0, 8)
-Toolbar.BackgroundTransparency = 1
-Toolbar.ZIndex = 14
-Toolbar.Parent = ContentPanel
+local SidePad = Instance.new("UIPadding")
+SidePad.PaddingTop = UDim.new(0, 10)
+SidePad.PaddingLeft = UDim.new(0, 10)
+SidePad.PaddingRight = UDim.new(0, 10)
+SidePad.Parent = SideBar
 
-local SearchBoxFrame = Instance.new("Frame")
-SearchBoxFrame.Size = UDim2.new(1, -154, 1, 0)
-SearchBoxFrame.Position = UDim2.new(0, 0, 0, 0)
-SearchBoxFrame.ZIndex = 15
-SearchBoxFrame.Parent = Toolbar
-round(SearchBoxFrame, 16)
+-- Main Workspace Area
+local WorkspaceArea = Instance.new("Frame")
+WorkspaceArea.Name = "WorkspaceArea"
+WorkspaceArea.Position = UDim2.fromOffset(175, 50)
+WorkspaceArea.Size = UDim2.new(1, -175, 1, -50)
+WorkspaceArea.BackgroundTransparency = 1
+WorkspaceArea.ZIndex = 11
+WorkspaceArea.Parent = MainWindow
+
+-- Search Bar + Quick Playback Strip
+local SearchBarWrap = Instance.new("Frame")
+SearchBarWrap.Position = UDim2.fromOffset(12, 10)
+SearchBarWrap.Size = UDim2.new(1, -24, 0, 38)
+SearchBarWrap.ZIndex = 12
+SearchBarWrap.Parent = WorkspaceArea
+addCorner(SearchBarWrap, 10)
+addStroke(SearchBarWrap, "stroke", 1)
+bindColor(SearchBarWrap, "BackgroundColor3", "card")
+
+makeIcon(SearchBarWrap, "Search", 16, "sub").Position = UDim2.fromOffset(10, 11)
 
 local SearchInput = Instance.new("TextBox")
-SearchInput.Size = UDim2.new(1, -44, 1, 0)
-SearchInput.Position = UDim2.new(0, 12, 0, 0)
 SearchInput.BackgroundTransparency = 1
+SearchInput.Position = UDim2.fromOffset(34, 0)
+SearchInput.Size = UDim2.new(1, -66, 1, 0)
 SearchInput.Font = Enum.Font.Gotham
 SearchInput.TextSize = 13
 SearchInput.ClearTextOnFocus = false
 SearchInput.Text = ""
-SearchInput.ZIndex = 16
-SearchInput.Parent = SearchBoxFrame
+SearchInput.PlaceholderText = L("searchPlaceholder")
+SearchInput.Parent = SearchBarWrap
+bindColor(SearchInput, "TextColor3", "text")
+bindColor(SearchInput, "PlaceholderColor3", "sub")
 
-local ClearBtn = Instance.new("TextButton")
-ClearBtn.Size = UDim2.new(0, 30, 0, 30)
-ClearBtn.Position = UDim2.new(1, -37, 0.5, -15)
-ClearBtn.Font = Enum.Font.GothamBold
-ClearBtn.Text = "×"
-ClearBtn.TextSize = 16
-ClearBtn.ZIndex = 16
-ClearBtn.Parent = SearchBoxFrame
-round(ClearBtn, 12)
+local ClearSearchBtn = Instance.new("TextButton")
+ClearSearchBtn.AnchorPoint = Vector2.new(1, 0.5)
+ClearSearchBtn.Position = UDim2.new(1, -8, 0.5, 0)
+ClearSearchBtn.Size = UDim2.fromOffset(22, 22)
+ClearSearchBtn.Text = ""
+ClearSearchBtn.ZIndex = 13
+ClearSearchBtn.Parent = SearchBarWrap
+addCorner(ClearSearchBtn, 6)
+bindColor(ClearSearchBtn, "BackgroundColor3", "sidebar")
+makeIcon(ClearSearchBtn, "Close", 12, "sub").Position = UDim2.fromOffset(5, 5)
 
-local ModeButtonsHolder = Instance.new("Frame")
-ModeButtonsHolder.Size = UDim2.new(0, 146, 1, 0)
-ModeButtonsHolder.Position = UDim2.new(1, -146, 0, 0)
-ModeButtonsHolder.BackgroundTransparency = 1
-ModeButtonsHolder.ZIndex = 15
-ModeButtonsHolder.Parent = Toolbar
-
-local ModeGridBtn = Instance.new("TextButton")
-ModeGridBtn.Size = UDim2.new(0, 46, 1, 0)
-ModeGridBtn.Position = UDim2.new(0, 0, 0, 0)
-ModeGridBtn.Font = Enum.Font.GothamBold
-ModeGridBtn.TextSize = 11
-ModeGridBtn.ZIndex = 16
-ModeGridBtn.Parent = ModeButtonsHolder
-round(ModeGridBtn, 13)
-
-local ModeCompactBtn = Instance.new("TextButton")
-ModeCompactBtn.Size = UDim2.new(0, 46, 1, 0)
-ModeCompactBtn.Position = UDim2.new(0, 50, 0, 0)
-ModeCompactBtn.Font = Enum.Font.GothamBold
-ModeCompactBtn.TextSize = 11
-ModeCompactBtn.ZIndex = 16
-ModeCompactBtn.Parent = ModeButtonsHolder
-round(ModeCompactBtn, 13)
-
-local ModeDetailBtn = Instance.new("TextButton")
-ModeDetailBtn.Size = UDim2.new(0, 46, 1, 0)
-ModeDetailBtn.Position = UDim2.new(0, 100, 0, 0)
-ModeDetailBtn.Font = Enum.Font.GothamBold
-ModeDetailBtn.TextSize = 11
-ModeDetailBtn.ZIndex = 16
-ModeDetailBtn.Parent = ModeButtonsHolder
-round(ModeDetailBtn, 13)
-
--- Category Bar
-local CategoryBar = Instance.new("ScrollingFrame")
-CategoryBar.Name = "CategoryBar"
-CategoryBar.Size = UDim2.new(1, -16, 0, 38)
-CategoryBar.Position = UDim2.new(0, 8, 0, 56)
-CategoryBar.ScrollBarThickness = 2
-CategoryBar.ScrollingDirection = Enum.ScrollingDirection.X
-CategoryBar.CanvasSize = UDim2.new(0, 0, 0, 0)
-CategoryBar.AutomaticCanvasSize = Enum.AutomaticSize.X
-CategoryBar.BackgroundTransparency = 1
-CategoryBar.ZIndex = 14
-CategoryBar.Parent = ContentPanel
+-- Category Chips Strip
+local CatScroll = Instance.new("ScrollingFrame")
+CatScroll.Position = UDim2.fromOffset(12, 54)
+CatScroll.Size = UDim2.new(1, -24, 0, 30)
+CatScroll.BackgroundTransparency = 1
+CatScroll.ScrollBarThickness = 0
+CatScroll.ScrollingDirection = Enum.ScrollingDirection.X
+CatScroll.CanvasSize = UDim2.new(0, 0, 0, 0)
+CatScroll.AutomaticCanvasSize = Enum.AutomaticSize.X
+CatScroll.ZIndex = 12
+CatScroll.Parent = WorkspaceArea
 
 local CatLayout = Instance.new("UIListLayout")
 CatLayout.FillDirection = Enum.FillDirection.Horizontal
 CatLayout.Padding = UDim.new(0, 6)
-CatLayout.SortOrder = Enum.SortOrder.LayoutOrder
-CatLayout.Parent = CategoryBar
+CatLayout.Parent = CatScroll
 
--- Dynamic View Container
-local ViewArea = Instance.new("Frame")
-ViewArea.Name = "ViewArea"
-ViewArea.Size = UDim2.new(1, -16, 1, -104)
-ViewArea.Position = UDim2.new(0, 8, 0, 98)
-ViewArea.BackgroundTransparency = 1
-ViewArea.ZIndex = 14
-ViewArea.Parent = ContentPanel
+-- Playback Control Dock (bottom of workspace)
+local Dock = Instance.new("Frame")
+Dock.AnchorPoint = Vector2.new(0, 1)
+Dock.Position = UDim2.new(0, 12, 1, -10)
+Dock.Size = UDim2.new(1, -24, 0, 44)
+Dock.ZIndex = 12
+Dock.Parent = WorkspaceArea
+addCorner(Dock, 10)
+addStroke(Dock, "stroke", 1)
+bindColor(Dock, "BackgroundColor3", "card")
 
--- ============================================================================
--- 10. THEME & RTL APPLICATION ENGINE
--- ============================================================================
-local themedElements: { { obj: GuiObject, role: string } } = {}
+local DockStatus = Instance.new("TextLabel")
+DockStatus.BackgroundTransparency = 1
+DockStatus.Position = UDim2.fromOffset(12, 0)
+DockStatus.Size = UDim2.new(0.46, -12, 1, 0)
+DockStatus.Font = Enum.Font.GothamMedium
+DockStatus.TextSize = 12
+DockStatus.TextTruncate = Enum.TextTruncate.AtEnd
+DockStatus.Text = L("stopped")
+DockStatus.Parent = Dock
+bindColor(DockStatus, "TextColor3", "text")
 
-local function registerThemed(obj: GuiObject, role: string)
-	table.insert(themedElements, { obj = obj, role = role })
+table.insert(StatusCallbacks, function(txt)
+	DockStatus.Text = txt
+end)
+
+local function dockBtn(txtKey, iconName, posX, widthPx, colorRole, onClick)
+	local b = Instance.new("TextButton")
+	b.AnchorPoint = Vector2.new(1, 0.5)
+	b.Position = UDim2.new(1, posX, 0.5, 0)
+	b.Size = UDim2.fromOffset(widthPx, 30)
+	b.Font = Enum.Font.GothamBold
+	b.TextSize = 12
+	b.Text = "  " .. L(txtKey)
+	b.ZIndex = 13
+	b.Parent = Dock
+	addCorner(b, 8)
+	bindColor(b, "BackgroundColor3", colorRole)
+	bindColor(b, "TextColor3", "text")
+	b.Activated:Connect(onClick)
+	return b
 end
 
-local function applyThemeAndLanguage()
-	local th = getTheme()
-	local lang = getLang()
+local StopDockBtn = dockBtn("stop", "Stop", -10, 74, "sidebar", function()
+	stopCurrentAnim()
+	setStatus("stopped")
+end)
 
-	MainGradient.Color = ColorSequence.new(th.GradA, th.GradB)
-	MainWindow.BackgroundColor3 = th.Bg
-	MainWindow.BackgroundTransparency = th.Transparency
-
-	TopBar.BackgroundColor3 = th.Panel
-	TopBar.BackgroundTransparency = math.clamp(th.Transparency + 0.04, 0, 0.85)
-
-	Sidebar.BackgroundColor3 = th.Panel
-	Sidebar.BackgroundTransparency = math.clamp(th.Transparency + 0.05, 0, 0.85)
-
-	ContentPanel.BackgroundColor3 = th.Panel
-	ContentPanel.BackgroundTransparency = math.clamp(th.Transparency + 0.08, 0, 0.9)
-
-	SearchBoxFrame.BackgroundColor3 = th.Card
-	SearchInput.TextColor3 = th.Text
-	SearchInput.PlaceholderColor3 = th.SubText
-	SearchInput.PlaceholderText = t("searchPlaceholder")
-
-	ClearBtn.BackgroundColor3 = th.Button
-	ClearBtn.TextColor3 = th.Text
-
-	for _, b in ipairs({ NavToggleBtn, MinBtn, CloseBtn, ModeGridBtn, ModeCompactBtn, ModeDetailBtn }) do
-		b.BackgroundColor3 = th.Button
-		b.TextColor3 = th.Text
+local LoopDockBtn = dockBtn("loop", "Restart", -90, 82, "sidebar", function()
+	Config.loop = not Config.loop
+	if PB.track then
+		PB.track.Looped = Config.loop
 	end
+	LoopDockBtn.Text = L("loop") .. ": " .. (Config.loop and L("on") or L("off"))
+	saveConfig()
+end)
+LoopDockBtn.Text = L("loop") .. ": " .. (Config.loop and L("on") or L("off"))
 
-	ModeGridBtn.Text = t("gridView")
-	ModeCompactBtn.Text = t("compactView")
-	ModeDetailBtn.Text = t("detailedView")
+-- Main Scrollable Cards / Tool Area
+local ItemsScroll = Instance.new("ScrollingFrame")
+ItemsScroll.Position = UDim2.fromOffset(12, 90)
+ItemsScroll.Size = UDim2.new(1, -24, 1, -146)
+ItemsScroll.BackgroundTransparency = 1
+ItemsScroll.ScrollBarThickness = 4
+ItemsScroll.CanvasSize = UDim2.new(0, 0, 0, 0)
+ItemsScroll.AutomaticCanvasSize = Enum.AutomaticSize.Y
+ItemsScroll.ZIndex = 12
+ItemsScroll.Parent = WorkspaceArea
+bindColor(ItemsScroll, "ScrollBarImageColor3", "accent")
 
-	BrandLabel.Text = string.format("%s  •  %s", t("appTitle"), t("developer"))
-	BrandLabel.TextColor3 = th.Text
+local GridLay = Instance.new("UIGridLayout")
+GridLay.CellSize = UDim2.fromOffset(162, 184)
+GridLay.CellPadding = UDim2.fromOffset(10, 10)
+GridLay.SortOrder = Enum.SortOrder.LayoutOrder
+GridLay.Parent = ItemsScroll
 
-	ToastCard.BackgroundColor3 = th.Card
-	ToastTitle.TextColor3 = th.Text
-	ToastBody.TextColor3 = th.SubText
+local ListLay = Instance.new("UIListLayout")
+ListLay.Padding = UDim.new(0, 8)
+ListLay.SortOrder = Enum.SortOrder.LayoutOrder
+ListLay.Enabled = false
+ListLay.Parent = ItemsScroll
 
-	FloatingBtn.BackgroundColor3 = th.Card
-	FloatingBtn.BackgroundTransparency = State.FloatingTransparency
-	FloatFallback.TextColor3 = th.Accent
-
-	local fImg, fCol, hasFImg = IconRegistry:Resolve("Brand", State.WindowOpen, th)
-	FloatIcon.Visible = hasFImg
-	FloatFallback.Visible = not hasFImg
-	if hasFImg then
-		FloatIcon.Image = fImg
-		FloatIcon.ImageColor3 = fCol
-	end
-
-	-- RTL / LTR alignment for Arabic vs other languages
-	if lang.rtl then
-		BrandLabel.TextXAlignment = Enum.TextXAlignment.Right
-		SearchInput.TextXAlignment = Enum.TextXAlignment.Right
-		ToastTitle.TextXAlignment = Enum.TextXAlignment.Right
-		ToastBody.TextXAlignment = Enum.TextXAlignment.Right
-	else
-		BrandLabel.TextXAlignment = Enum.TextXAlignment.Left
-		SearchInput.TextXAlignment = Enum.TextXAlignment.Left
-		ToastTitle.TextXAlignment = Enum.TextXAlignment.Left
-		ToastBody.TextXAlignment = Enum.TextXAlignment.Left
-	end
-
-	for _, item in ipairs(themedElements) do
-		if item.obj and item.obj.Parent then
-			if item.role == "card" then
-				item.obj.BackgroundColor3 = th.Card
-			elseif item.role == "panel" then
-				item.obj.BackgroundColor3 = th.Panel
-			elseif item.role == "button" then
-				item.obj.BackgroundColor3 = th.Button
-			elseif item.role == "accent" then
-				item.obj.BackgroundColor3 = th.Accent
-			elseif item.role == "text" and item.obj:IsA("TextLabel") then
-				item.obj.TextColor3 = th.Text
-			elseif item.role == "subtext" and item.obj:IsA("TextLabel") then
-				item.obj.TextColor3 = th.SubText
-			end
-		end
-	end
-end
-
--- ============================================================================
--- 11. NAVIGATION, CATEGORIES & SECTION RENDERERS
--- ============================================================================
-local NAV_ITEMS = {
-	{ key = "Emotes", icon = "Emotes", l10n = "navEmotes" },
-	{ key = "Animations", icon = "Animations", l10n = "navAnimations" },
-	{ key = "Control", icon = "Control", l10n = "navControl" },
-	{ key = "Favorites", icon = "Favorites", l10n = "navFavorites" },
-	{ key = "Themes", icon = "Themes", l10n = "navThemes" },
-	{ key = "Language", icon = "Language", l10n = "navLanguage" },
-	{ key = "Settings", icon = "Settings", l10n = "navSettings" },
-}
-
-local function clearViewArea()
-	for _, child in ipairs(ViewArea:GetChildren()) do
-		child:Destroy()
-	end
-end
-
-local function buildLibrarySection(pool: { table })
-	local th = getTheme()
-
-	-- Search suggestions / recent search chips if query is focused or non-empty
-	local suggestions = SearchEngine.GetSuggestions(pool, State.SearchQuery)
-	local chipRow: Frame? = nil
-	if #suggestions > 0 or #State.RecentSearches > 0 then
-		chipRow = Instance.new("ScrollingFrame")
-		chipRow.Size = UDim2.new(1, 0, 0, 30)
-		chipRow.Position = UDim2.new(0, 0, 0, 0)
-		chipRow.ScrollingDirection = Enum.ScrollingDirection.X
-		chipRow.ScrollBarThickness = 0
-		chipRow.CanvasSize = UDim2.new(0, 0, 0, 0)
-		chipRow.AutomaticCanvasSize = Enum.AutomaticSize.X
-		chipRow.BackgroundTransparency = 1
-		chipRow.Parent = ViewArea
-
-		local chipLayout = Instance.new("UIListLayout")
-		chipLayout.FillDirection = Enum.FillDirection.Horizontal
-		chipLayout.Padding = UDim.new(0, 6)
-		chipLayout.Parent = chipRow
-
-		for _, sText in ipairs(suggestions) do
-			local chip = Instance.new("TextButton")
-			chip.Size = UDim2.new(0, 0, 1, 0)
-			chip.AutomaticSize = Enum.AutomaticSize.X
-			chip.BackgroundColor3 = th.Button
-			chip.TextColor3 = th.SubText
-			chip.Font = Enum.Font.GothamMedium
-			chip.TextSize = 11
-			chip.Text = "  " .. sText .. "  "
-			chip.Parent = chipRow
-			round(chip, 12)
-			trackConnection(chip.MouseButton1Click:Connect(function()
-				SearchInput.Text = sText
-				State.SearchQuery = sText
-				if State.ActiveNav == "Emotes" or State.ActiveNav == "Animations" then
-					renderActivePage()
-				end
-			end))
-		end
-	end
-
-	local listTop = chipRow and 36 or 0
-	local scroll = Instance.new("ScrollingFrame")
-	scroll.Size = UDim2.new(1, 0, 1, -listTop)
-	scroll.Position = UDim2.new(0, 0, 0, listTop)
-	scroll.ScrollBarThickness = 4
-	scroll.CanvasSize = UDim2.new(0, 0, 0, 0)
-	scroll.AutomaticCanvasSize = Enum.AutomaticSize.Y
-	scroll.BackgroundTransparency = 1
-	scroll.Parent = ViewArea
-
-	local filtered = SearchEngine.Filter(pool, State.SearchQuery, State.ActiveCategory, State.SortMode)
-
-	if #pool == 0 then
-		local emptyFrame = Instance.new("Frame")
-		emptyFrame.Size = UDim2.new(1, -12, 0, 150)
-		emptyFrame.BackgroundColor3 = th.Card
-		emptyFrame.Parent = scroll
-		round(emptyFrame, 20)
-
-		local tLbl = Instance.new("TextLabel")
-		tLbl.Size = UDim2.new(1, -24, 0, 28)
-		tLbl.Position = UDim2.new(0, 12, 0, 24)
-		tLbl.BackgroundTransparency = 1
-		tLbl.Font = Enum.Font.GothamBold
-		tLbl.TextSize = 16
-		tLbl.TextColor3 = th.Text
-		tLbl.Text = t("emptyLibraryTitle")
-		tLbl.Parent = emptyFrame
-
-		local dLbl = Instance.new("TextLabel")
-		dLbl.Size = UDim2.new(1, -24, 0, 48)
-		dLbl.Position = UDim2.new(0, 12, 0, 56)
-		dLbl.BackgroundTransparency = 1
-		dLbl.Font = Enum.Font.Gotham
-		dLbl.TextSize = 13
-		dLbl.TextWrapped = true
-		dLbl.TextColor3 = th.SubText
-		dLbl.Text = t("emptyLibraryDesc")
-		dLbl.Parent = emptyFrame
-		return
-	end
-
-	if #filtered == 0 then
-		local noRes = Instance.new("Frame")
-		noRes.Size = UDim2.new(1, -12, 0, 140)
-		noRes.BackgroundColor3 = th.Card
-		noRes.Parent = scroll
-		round(noRes, 20)
-
-		local tLbl = Instance.new("TextLabel")
-		tLbl.Size = UDim2.new(1, -24, 0, 28)
-		tLbl.Position = UDim2.new(0, 12, 0, 24)
-		tLbl.BackgroundTransparency = 1
-		tLbl.Font = Enum.Font.GothamBold
-		tLbl.TextSize = 15
-		tLbl.TextColor3 = th.Text
-		tLbl.Text = t("noResultsTitle")
-		tLbl.Parent = noRes
-
-		local dLbl = Instance.new("TextLabel")
-		dLbl.Size = UDim2.new(1, -24, 0, 42)
-		dLbl.Position = UDim2.new(0, 12, 0, 54)
-		dLbl.BackgroundTransparency = 1
-		dLbl.Font = Enum.Font.Gotham
-		dLbl.TextSize = 12
-		dLbl.TextWrapped = true
-		dLbl.TextColor3 = th.SubText
-		dLbl.Text = t("noResultsDesc")
-		dLbl.Parent = noRes
-		return
-	end
-
-	local panelW = math.max(240, ViewArea.AbsoluteSize.X - 10)
-	if State.DisplayMode == "Grid" then
-		local grid = Instance.new("UIGridLayout")
-		local cols = panelW >= 500 and 3 or (panelW >= 320 and 2 or 1)
-		local cellW = math.floor((panelW - (cols - 1) * 10) / cols)
-		grid.CellSize = UDim2.new(0, cellW, 0, 134)
-		grid.CellPadding = UDim2.new(0, 10, 0, 10)
-		grid.Parent = scroll
-	else
-		local list = Instance.new("UIListLayout")
-		list.Padding = UDim.new(0, 8)
-		list.Parent = scroll
-	end
-
-	local limit = State.LazyLoading and math.min(#filtered, 60) or #filtered
-	for i = 1, limit do
-		local entry = filtered[i]
-		local cardH = State.DisplayMode == "Compact" and 56 or (State.DisplayMode == "Detailed" and 104 or 134)
-		local cardW = State.DisplayMode == "Grid" and 160 or (panelW - 4)
-
-		local card = Instance.new("Frame")
-		card.Size = UDim2.new(0, cardW, 0, cardH)
-		card.BackgroundColor3 = th.Card
-		card.Parent = scroll
-		round(card, 18)
-		stroke(card, th.Border, 1, 0.55)
-
-		local nameLbl = Instance.new("TextLabel")
-		nameLbl.Size = UDim2.new(1, -20, 0, 22)
-		nameLbl.Position = UDim2.new(0, 10, 0, 8)
-		nameLbl.BackgroundTransparency = 1
-		nameLbl.Font = Enum.Font.GothamBold
-		nameLbl.TextSize = 13
-		nameLbl.TextXAlignment = Enum.TextXAlignment.Left
-		nameLbl.TextTruncate = Enum.TextTruncate.AtEnd
-		nameLbl.TextColor3 = th.Text
-		nameLbl.Text = tostring(entry.name or "Unnamed")
-		nameLbl.Parent = card
-
-		local statusStr = (entry.assetId ~= nil) and t("assetAvailable") or t("assetUnverified")
-		local metaLbl = Instance.new("TextLabel")
-		metaLbl.Size = UDim2.new(1, -20, 0, 18)
-		metaLbl.Position = UDim2.new(0, 10, 0, 28)
-		metaLbl.BackgroundTransparency = 1
-		metaLbl.Font = Enum.Font.Gotham
-		metaLbl.TextSize = 11
-		metaLbl.TextXAlignment = Enum.TextXAlignment.Left
-		metaLbl.TextTruncate = Enum.TextTruncate.AtEnd
-		metaLbl.TextColor3 = th.SubText
-		metaLbl.Text = string.format("%s • %s", tostring(entry.category or "General"), statusStr)
-		metaLbl.Parent = card
-
-		if State.DisplayMode ~= "Compact" then
-			local descLbl = Instance.new("TextLabel")
-			descLbl.Size = UDim2.new(1, -20, 0, 32)
-			descLbl.Position = UDim2.new(0, 10, 0, 46)
-			descLbl.BackgroundTransparency = 1
-			descLbl.Font = Enum.Font.Gotham
-			descLbl.TextSize = 11
-			descLbl.TextWrapped = true
-			descLbl.TextXAlignment = Enum.TextXAlignment.Left
-			descLbl.TextYAlignment = Enum.TextYAlignment.Top
-			descLbl.TextColor3 = th.SubText
-			descLbl.Text = tostring(entry.description or "")
-			descLbl.Parent = card
-		end
-
-		if State.DisplayMode ~= "Compact" then
-			local btnRow = Instance.new("Frame")
-			btnRow.Size = UDim2.new(1, -20, 0, 28)
-			btnRow.Position = UDim2.new(0, 10, 1, -36)
-			btnRow.BackgroundTransparency = 1
-			btnRow.Parent = card
-
-			local playBtn = Instance.new("TextButton")
-			playBtn.Size = UDim2.new(0.46, -3, 1, 0)
-			playBtn.Position = UDim2.new(0, 0, 0, 0)
-			playBtn.BackgroundColor3 = th.Accent
-			playBtn.TextColor3 = th.Bg
-			playBtn.Font = Enum.Font.GothamBold
-			playBtn.TextSize = 11
-			playBtn.Text = t("play")
-			playBtn.Parent = btnRow
-			round(playBtn, 12)
-
-			local favBtn = Instance.new("TextButton")
-			favBtn.Size = UDim2.new(0.28, -3, 1, 0)
-			favBtn.Position = UDim2.new(0.46, 2, 0, 0)
-			favBtn.BackgroundColor3 = th.Button
-			favBtn.TextColor3 = State.Favorites[entry.id] and th.Accent or th.Text
-			favBtn.Font = Enum.Font.GothamBold
-			favBtn.TextSize = 11
-			favBtn.Text = State.Favorites[entry.id] and "★" or "☆"
-			favBtn.Parent = btnRow
-			round(favBtn, 12)
-
-			local infoBtn = Instance.new("TextButton")
-			infoBtn.Size = UDim2.new(0.26, 0, 1, 0)
-			infoBtn.Position = UDim2.new(0.74, 2, 0, 0)
-			infoBtn.BackgroundColor3 = th.Button
-			infoBtn.TextColor3 = th.Text
-			infoBtn.Font = Enum.Font.GothamBold
-			infoBtn.TextSize = 11
-			infoBtn.Text = t("info")
-			infoBtn.Parent = btnRow
-			round(infoBtn, 12)
-
-			trackConnection(playBtn.MouseButton1Click:Connect(function()
-				PlaybackController.PlayItem(entry, false)
-			end))
-
-			trackConnection(favBtn.MouseButton1Click:Connect(function()
-				if State.Favorites[entry.id] then
-					State.Favorites[entry.id] = nil
-				else
-					State.Favorites[entry.id] = true
-				end
-				renderActivePage()
-			end))
-
-			trackConnection(infoBtn.MouseButton1Click:Connect(function()
-				State.SelectedItem = entry
-				pushRecent(State.RecentlyViewed, entry.id, 30)
-				local idDesc = entry.assetId and tostring(entry.assetId) or t("assetUnverified")
-				notifyUI(tostring(entry.name), string.format("%s | %s", tostring(entry.category), idDesc))
-			end))
-		end
-	end
-end
-
-local ctrlStatusLabel: TextLabel? = nil
-local ctrlDetailLabel: TextLabel? = nil
-local ctrlSpeedLabel: TextLabel? = nil
-
-function refreshControlCenter()
-	if ctrlStatusLabel then
-		ctrlStatusLabel.Text = t(State.PlaybackStatusKey)
-	end
-	if ctrlDetailLabel then
-		ctrlDetailLabel.Text = State.PlaybackDetail ~= "" and State.PlaybackDetail or "-"
-	end
-	if ctrlSpeedLabel then
-		ctrlSpeedLabel.Text = string.format("%s: %.2fx", t("speedLabel"), State.PlaybackSpeed)
-	end
-end
-
-local function buildControlCenter()
-	local th = getTheme()
-	local box = Instance.new("Frame")
-	box.Size = UDim2.new(1, -12, 1, -12)
-	box.Position = UDim2.new(0, 6, 0, 6)
-	box.BackgroundColor3 = th.Card
-	box.Parent = ViewArea
-	round(box, 20)
-
-	ctrlStatusLabel = Instance.new("TextLabel")
-	ctrlStatusLabel.Size = UDim2.new(1, -24, 0, 28)
-	ctrlStatusLabel.Position = UDim2.new(0, 12, 0, 14)
-	ctrlStatusLabel.BackgroundTransparency = 1
-	ctrlStatusLabel.Font = Enum.Font.GothamBold
-	ctrlStatusLabel.TextSize = 16
-	ctrlStatusLabel.TextXAlignment = Enum.TextXAlignment.Left
-	ctrlStatusLabel.TextColor3 = th.Text
-	ctrlStatusLabel.Parent = box
-
-	ctrlDetailLabel = Instance.new("TextLabel")
-	ctrlDetailLabel.Size = UDim2.new(1, -24, 0, 22)
-	ctrlDetailLabel.Position = UDim2.new(0, 12, 0, 42)
-	ctrlDetailLabel.BackgroundTransparency = 1
-	ctrlDetailLabel.Font = Enum.Font.Gotham
-	ctrlDetailLabel.TextSize = 12
-	ctrlDetailLabel.TextXAlignment = Enum.TextXAlignment.Left
-	ctrlDetailLabel.TextColor3 = th.SubText
-	ctrlDetailLabel.Parent = box
-
-	local stopBtn = Instance.new("TextButton")
-	stopBtn.Size = UDim2.new(0, 120, 0, 38)
-	stopBtn.Position = UDim2.new(0, 12, 0, 76)
-	stopBtn.BackgroundColor3 = th.Button
-	stopBtn.TextColor3 = th.Text
-	stopBtn.Font = Enum.Font.GothamBold
-	stopBtn.TextSize = 13
-	stopBtn.Text = t("stop")
-	stopBtn.Parent = box
-	round(stopBtn, 14)
-
-	local restartBtn = Instance.new("TextButton")
-	restartBtn.Size = UDim2.new(0, 130, 0, 38)
-	restartBtn.Position = UDim2.new(0, 142, 0, 76)
-	restartBtn.BackgroundColor3 = th.Accent
-	restartBtn.TextColor3 = th.Bg
-	restartBtn.Font = Enum.Font.GothamBold
-	restartBtn.TextSize = 13
-	restartBtn.Text = t("restart")
-	restartBtn.Parent = box
-	round(restartBtn, 14)
-
-	ctrlSpeedLabel = Instance.new("TextLabel")
-	ctrlSpeedLabel.Size = UDim2.new(1, -24, 0, 22)
-	ctrlSpeedLabel.Position = UDim2.new(0, 12, 0, 130)
-	ctrlSpeedLabel.BackgroundTransparency = 1
-	ctrlSpeedLabel.Font = Enum.Font.GothamBold
-	ctrlSpeedLabel.TextSize = 13
-	ctrlSpeedLabel.TextXAlignment = Enum.TextXAlignment.Left
-	ctrlSpeedLabel.TextColor3 = th.Text
-	ctrlSpeedLabel.Parent = box
-
-	local slowerBtn = Instance.new("TextButton")
-	slowerBtn.Size = UDim2.new(0, 70, 0, 34)
-	slowerBtn.Position = UDim2.new(0, 12, 0, 158)
-	slowerBtn.BackgroundColor3 = th.Button
-	slowerBtn.TextColor3 = th.Text
-	slowerBtn.Font = Enum.Font.GothamBold
-	slowerBtn.Text = "- 0.25"
-	slowerBtn.Parent = box
-	round(slowerBtn, 12)
-
-	local fasterBtn = Instance.new("TextButton")
-	fasterBtn.Size = UDim2.new(0, 70, 0, 34)
-	fasterBtn.Position = UDim2.new(0, 90, 0, 158)
-	fasterBtn.BackgroundColor3 = th.Button
-	fasterBtn.TextColor3 = th.Text
-	fasterBtn.Font = Enum.Font.GothamBold
-	fasterBtn.Text = "+ 0.25"
-	fasterBtn.Parent = box
-	round(fasterBtn, 12)
-
-	trackConnection(stopBtn.MouseButton1Click:Connect(function()
-		PlaybackController.Stop(true)
-	end))
-	trackConnection(restartBtn.MouseButton1Click:Connect(function()
-		PlaybackController.Restart()
-	end))
-	trackConnection(slowerBtn.MouseButton1Click:Connect(function()
-		PlaybackController.SetSpeed(State.PlaybackSpeed - 0.25)
-	end))
-	trackConnection(fasterBtn.MouseButton1Click:Connect(function()
-		PlaybackController.SetSpeed(State.PlaybackSpeed + 0.25)
-	end))
-
-	refreshControlCenter()
-end
-
-local function buildThemesSection()
-	local th = getTheme()
-	local scroll = Instance.new("ScrollingFrame")
-	scroll.Size = UDim2.new(1, -8, 1, -8)
-	scroll.Position = UDim2.new(0, 4, 0, 4)
-	scroll.ScrollBarThickness = 4
-	scroll.CanvasSize = UDim2.new(0, 0, 0, 0)
-	scroll.AutomaticCanvasSize = Enum.AutomaticSize.Y
-	scroll.BackgroundTransparency = 1
-	scroll.Parent = ViewArea
-
-	local layout = Instance.new("UIGridLayout")
-	layout.CellSize = UDim2.new(0, 156, 0, 52)
-	layout.CellPadding = UDim2.new(0, 8, 0, 8)
-	layout.Parent = scroll
-
-	for idx, themeItem in ipairs(Themes) do
-		local btn = Instance.new("TextButton")
-		btn.BackgroundColor3 = themeItem.Card
-		btn.TextColor3 = themeItem.Text
-		btn.Font = Enum.Font.GothamBold
-		btn.TextSize = 12
-		btn.Text = (idx == State.ThemeIndex and "✓ " or "") .. themeItem.name
-		btn.Parent = scroll
-		round(btn, 16)
-		stroke(btn, idx == State.ThemeIndex and th.Accent or themeItem.Border, 1.5, 0.2)
-
-		trackConnection(btn.MouseButton1Click:Connect(function()
-			State.ThemeIndex = idx
-			applyThemeAndLanguage()
-			renderActivePage()
-		end))
-	end
-end
-
-local function buildLanguageSection()
-	local th = getTheme()
-	local scroll = Instance.new("ScrollingFrame")
-	scroll.Size = UDim2.new(1, -8, 1, -8)
-	scroll.Position = UDim2.new(0, 4, 0, 4)
-	scroll.ScrollBarThickness = 4
-	scroll.CanvasSize = UDim2.new(0, 0, 0, 0)
-	scroll.AutomaticCanvasSize = Enum.AutomaticSize.Y
-	scroll.BackgroundTransparency = 1
-	scroll.Parent = ViewArea
-
-	local layout = Instance.new("UIGridLayout")
-	layout.CellSize = UDim2.new(0, 156, 0, 48)
-	layout.CellPadding = UDim2.new(0, 8, 0, 8)
-	layout.Parent = scroll
-
-	local order = { "ar", "en", "it", "fr", "es", "tr", "de", "ru", "pt", "id", "ja", "zh" }
-	for _, code in ipairs(order) do
-		local entry = Languages[code]
-		local btn = Instance.new("TextButton")
-		btn.BackgroundColor3 = (State.LangCode == code) and th.Accent or th.Card
-		btn.TextColor3 = (State.LangCode == code) and th.Bg or th.Text
-		btn.Font = Enum.Font.GothamBold
-		btn.TextSize = 12
-		btn.Text = string.format("%s (%s)", entry.name, string.upper(code))
-		btn.Parent = scroll
-		round(btn, 16)
-
-		trackConnection(btn.MouseButton1Click:Connect(function()
-			State.LangCode = code
-			applyThemeAndLanguage()
-			rebuildNavAndCategories()
-			renderActivePage()
-		end))
-	end
-end
-
-local function buildSettingsSection()
-	local th = getTheme()
-	local scroll = Instance.new("ScrollingFrame")
-	scroll.Size = UDim2.new(1, -8, 1, -8)
-	scroll.Position = UDim2.new(0, 4, 0, 4)
-	scroll.ScrollBarThickness = 4
-	scroll.CanvasSize = UDim2.new(0, 0, 0, 0)
-	scroll.AutomaticCanvasSize = Enum.AutomaticSize.Y
-	scroll.BackgroundTransparency = 1
-	scroll.Parent = ViewArea
-
-	local list = Instance.new("UIListLayout")
-	list.Padding = UDim.new(0, 8)
-	list.Parent = scroll
+--// ===== DETAILS / CATALOG MODAL =====
+local function openItemModal(item)
+	local overlay = Instance.new("TextButton")
+	overlay.Size = UDim2.fromScale(1, 1)
+	overlay.BackgroundColor3 = Color3.new(0, 0, 0)
+	overlay.BackgroundTransparency = 0.5
+	overlay.Text = ""
+	overlay.AutoButtonColor = false
+	overlay.ZIndex = 50
+	overlay.Parent = RootGui
 
 	local card = Instance.new("Frame")
-	card.Size = UDim2.new(1, -8, 0, 220)
-	card.BackgroundColor3 = th.Card
-	card.Parent = scroll
-	round(card, 18)
+	card.AnchorPoint = Vector2.new(0.5, 0.5)
+	card.Position = UDim2.fromScale(0.5, 0.5)
+	card.Size = UDim2.fromOffset(math.min(360, Camera.ViewportSize.X - 24), 310)
+	card.ZIndex = 51
+	card.Parent = RootGui
+	addCorner(card, 14)
+	addStroke(card, "accent", 1.2)
+	bindColor(card, "BackgroundColor3", "card")
 
-	local scaleLbl = Instance.new("TextLabel")
-	scaleLbl.Size = UDim2.new(1, -24, 0, 24)
-	scaleLbl.Position = UDim2.new(0, 12, 0, 12)
-	scaleLbl.BackgroundTransparency = 1
-	scaleLbl.Font = Enum.Font.GothamBold
-	scaleLbl.TextSize = 13
-	scaleLbl.TextXAlignment = Enum.TextXAlignment.Left
-	scaleLbl.TextColor3 = th.Text
-	scaleLbl.Text = string.format("%s: %.2f", t("scaleLabel"), State.UIScale)
-	scaleLbl.Parent = card
+	overlay.Activated:Connect(function()
+		overlay:Destroy()
+		card:Destroy()
+	end)
 
-	local scaleDown = Instance.new("TextButton")
-	scaleDown.Size = UDim2.new(0, 60, 0, 32)
-	scaleDown.Position = UDim2.new(0, 12, 0, 40)
-	scaleDown.BackgroundColor3 = th.Button
-	scaleDown.TextColor3 = th.Text
-	scaleDown.Font = Enum.Font.GothamBold
-	scaleDown.Text = "- 0.05"
-	scaleDown.Parent = card
-	round(scaleDown, 12)
+	local thumbBox = Instance.new("Frame")
+	thumbBox.Position = UDim2.fromOffset(14, 14)
+	thumbBox.Size = UDim2.fromOffset(92, 92)
+	thumbBox.ZIndex = 52
+	thumbBox.Parent = card
+	addCorner(thumbBox, 10)
+	bindColor(thumbBox, "BackgroundColor3", "bg")
 
-	local scaleUp = Instance.new("TextButton")
-	scaleUp.Size = UDim2.new(0, 60, 0, 32)
-	scaleUp.Position = UDim2.new(0, 80, 0, 40)
-	scaleUp.BackgroundColor3 = th.Button
-	scaleUp.TextColor3 = th.Text
-	scaleUp.Font = Enum.Font.GothamBold
-	scaleUp.Text = "+ 0.05"
-	scaleUp.Parent = card
-	round(scaleUp, 12)
+	if item.thumb then
+		local img = Instance.new("ImageLabel")
+		img.BackgroundTransparency = 1
+		img.Size = UDim2.fromScale(1, 1)
+		img.Image = item.thumb
+		img.ScaleType = Enum.ScaleType.Crop
+		img.ZIndex = 53
+		img.Parent = thumbBox
+		addCorner(img, 10)
+	end
 
-	local hexInput = Instance.new("TextBox")
-	hexInput.Size = UDim2.new(0, 140, 0, 34)
-	hexInput.Position = UDim2.new(0, 12, 0, 92)
-	hexInput.BackgroundColor3 = th.Panel
-	hexInput.TextColor3 = th.Text
-	hexInput.Font = Enum.Font.GothamBold
-	hexInput.TextSize = 12
-	hexInput.Text = color3ToHex(th.Accent)
-	hexInput.Parent = card
-	round(hexInput, 12)
+	local title = Instance.new("TextLabel")
+	title.BackgroundTransparency = 1
+	title.Position = UDim2.fromOffset(118, 18)
+	title.Size = UDim2.new(1, -132, 0, 24)
+	title.Font = Enum.Font.GothamBold
+	title.TextSize = 16
+	title.TextXAlignment = Enum.TextXAlignment.Left
+	title.TextTruncate = Enum.TextTruncate.AtEnd
+	title.Text = itemTitle(item)
+	title.ZIndex = 52
+	title.Parent = card
+	bindColor(title, "TextColor3", "text")
 
-	local applyHexBtn = Instance.new("TextButton")
-	applyHexBtn.Size = UDim2.new(0, 110, 0, 34)
-	applyHexBtn.Position = UDim2.new(0, 160, 0, 92)
-	applyHexBtn.BackgroundColor3 = th.Accent
-	applyHexBtn.TextColor3 = th.Bg
-	applyHexBtn.Font = Enum.Font.GothamBold
-	applyHexBtn.TextSize = 12
-	applyHexBtn.Text = t("applyHex")
-	applyHexBtn.Parent = card
-	round(applyHexBtn, 12)
+	local ownedVal = checkOwned(item)
+	local ownText = item.assetId and (ownedVal == true and L("owned") or (ownedVal == false and L("notOwned") or L("catalogCheck"))) or L("noId")
 
-	local envLbl = Instance.new("TextLabel")
-	envLbl.Size = UDim2.new(1, -24, 0, 44)
-	envLbl.Position = UDim2.new(0, 12, 0, 142)
-	envLbl.BackgroundTransparency = 1
-	envLbl.Font = Enum.Font.Gotham
-	envLbl.TextSize = 11
-	envLbl.TextWrapped = true
-	envLbl.TextXAlignment = Enum.TextXAlignment.Left
-	envLbl.TextColor3 = th.SubText
-	envLbl.Text = string.format(
-		"%s: GUI=%s | Clipboard=%s | FileAPI=%s",
-		t("execNotice"),
-		tostring(ParentSource),
-		tostring(ExecutorEnv.HasSetClipboard),
-		tostring(ExecutorEnv.HasWriteFile)
+	local meta = Instance.new("TextLabel")
+	meta.BackgroundTransparency = 1
+	meta.Position = UDim2.fromOffset(118, 46)
+	meta.Size = UDim2.new(1, -132, 0, 56)
+	meta.Font = Enum.Font.Gotham
+	meta.TextSize = 12
+	meta.TextWrapped = true
+	meta.TextXAlignment = Enum.TextXAlignment.Left
+	meta.Text = ("%s: %s\n%s: %s\n%s: %s"):format(
+		L("category"), item.cat,
+		L("assetId"), item.assetId or L("noId"),
+		L("status"), ownText
 	)
-	envLbl.Parent = card
+	meta.ZIndex = 52
+	meta.Parent = card
+	bindColor(meta, "TextColor3", "sub")
 
-	trackConnection(scaleDown.MouseButton1Click:Connect(function()
-		State.UIScale = math.clamp(State.UIScale - 0.05, 0.7, 1.35)
-		RootScale.Scale = State.UIScale
-		scaleLbl.Text = string.format("%s: %.2f", t("scaleLabel"), State.UIScale)
-	end))
+	local playBtn = Instance.new("TextButton")
+	playBtn.Position = UDim2.fromOffset(14, 124)
+	playBtn.Size = UDim2.new(0.5, -20, 0, 38)
+	playBtn.Font = Enum.Font.GothamBold
+	playBtn.TextSize = 13
+	playBtn.Text = L("play")
+	playBtn.ZIndex = 52
+	playBtn.Parent = card
+	addCorner(playBtn, 10)
+	bindColor(playBtn, "BackgroundColor3", "accent")
+	bindColor(playBtn, "TextColor3", "text")
+	playBtn.Activated:Connect(function()
+		playItem(item)
+	end)
 
-	trackConnection(scaleUp.MouseButton1Click:Connect(function()
-		State.UIScale = math.clamp(State.UIScale + 0.05, 0.7, 1.35)
-		RootScale.Scale = State.UIScale
-		scaleLbl.Text = string.format("%s: %.2f", t("scaleLabel"), State.UIScale)
-	end))
-
-	trackConnection(applyHexBtn.MouseButton1Click:Connect(function()
-		local parsed = hexToColor3(hexInput.Text)
-		if parsed then
-			-- Switch to Custom Theme (#15) and apply custom accent/border
-			State.ThemeIndex = #Themes
-			Themes[#Themes].Accent = parsed
-			Themes[#Themes].Border = parsed
-			applyThemeAndLanguage()
-			renderActivePage()
+	local copyBtn = Instance.new("TextButton")
+	copyBtn.Position = UDim2.new(0.5, 6, 0, 124)
+	copyBtn.Size = UDim2.new(0.5, -20, 0, 38)
+	copyBtn.Font = Enum.Font.GothamBold
+	copyBtn.TextSize = 13
+	copyBtn.Text = L("copyId")
+	copyBtn.ZIndex = 52
+	copyBtn.Parent = card
+	addCorner(copyBtn, 10)
+	bindColor(copyBtn, "BackgroundColor3", "sidebar")
+	bindColor(copyBtn, "TextColor3", "text")
+	copyBtn.Activated:Connect(function()
+		if item.assetId and typeof(setclipboard) == "function" then
+			pcall(setclipboard, item.assetId)
+			notify(L("copied") .. ": " .. item.assetId)
 		else
-			notifyUI(t("execNotice"), "HEX (#RRGGBB)")
+			notify(item.assetId or L("noId"))
 		end
-	end))
+	end)
+
+	local closeBtn = Instance.new("TextButton")
+	closeBtn.AnchorPoint = Vector2.new(0.5, 1)
+	closeBtn.Position = UDim2.new(0.5, 0, 1, -14)
+	closeBtn.Size = UDim2.new(1, -28, 0, 38)
+	closeBtn.Font = Enum.Font.GothamBold
+	closeBtn.TextSize = 13
+	closeBtn.Text = L("close")
+	closeBtn.ZIndex = 52
+	closeBtn.Parent = card
+	addCorner(closeBtn, 10)
+	bindColor(closeBtn, "BackgroundColor3", "sidebar")
+	bindColor(closeBtn, "TextColor3", "text")
+	closeBtn.Activated:Connect(function()
+		overlay:Destroy()
+		card:Destroy()
+	end)
 end
 
-function renderActivePage()
-	clearViewArea()
-	local isLibPage = (State.ActiveNav == "Emotes" or State.ActiveNav == "Animations" or State.ActiveNav == "Favorites")
-	Toolbar.Visible = isLibPage
-	CategoryBar.Visible = isLibPage
+--// ===== VIEW STATE & FAST NON-LAG RENDERING =====
+local State = {
+	tab = "emotes",
+	cat = "all",
+	query = "",
+	activeColl = nil,
+	renderSeq = 0,
+}
 
-	if State.ActiveNav == "Emotes" then
-		buildLibrarySection(EmoteLibrary)
-	elseif State.ActiveNav == "Animations" then
-		buildLibrarySection(AnimationLibrary)
-	elseif State.ActiveNav == "Favorites" then
-		local combined = {}
-		for _, v in ipairs(EmoteLibrary) do
-			table.insert(combined, v)
-		end
-		for _, v in ipairs(AnimationLibrary) do
-			table.insert(combined, v)
-		end
-		buildLibrarySection(combined)
-	elseif State.ActiveNav == "Control" then
-		buildControlCenter()
-	elseif State.ActiveNav == "Themes" then
-		buildThemesSection()
-	elseif State.ActiveNav == "Language" then
-		buildLanguageSection()
-	elseif State.ActiveNav == "Settings" then
-		buildSettingsSection()
-	end
-end
+local function getFilteredItems()
+	local result = {}
+	local q = string.lower(State.query)
 
-function rebuildNavAndCategories()
-	for _, c in ipairs(Sidebar:GetChildren()) do
-		if c:IsA("TextButton") then
-			c:Destroy()
+	local function pushIfMatch(it)
+		if not it then
+			return
 		end
-	end
-	for _, c in ipairs(CategoryBar:GetChildren()) do
-		if c:IsA("TextButton") then
-			c:Destroy()
+		if State.cat ~= "all" and it.cat ~= State.cat then
+			return
 		end
-	end
-
-	local th = getTheme()
-	for idx, nav in ipairs(NAV_ITEMS) do
-		local selected = (State.ActiveNav == nav.key)
-		local btn = Instance.new("TextButton")
-		btn.LayoutOrder = idx
-		btn.Size = UDim2.new(1, 0, 0, 36)
-		btn.BackgroundColor3 = selected and th.Accent or th.Card
-		btn.TextColor3 = selected and th.Bg or th.Text
-		btn.Font = Enum.Font.GothamBold
-		btn.TextSize = 12
-		btn.TextTruncate = Enum.TextTruncate.AtEnd
-		btn.Text = "  " .. t(nav.l10n)
-		btn.Parent = Sidebar
-		round(btn, 14)
-
-		trackConnection(btn.MouseButton1Click:Connect(function()
-			State.ActiveNav = nav.key
-			if nav.key == "Favorites" then
-				State.ActiveCategory = "Favorites"
-			elseif State.ActiveCategory == "Favorites" then
-				State.ActiveCategory = "All"
+		if Config.shopOnlyOwned and it.assetId then
+			local owned = checkOwned(it)
+			if owned == false then
+				return
 			end
-			rebuildNavAndCategories()
-			renderActivePage()
-		end))
+		end
+		if q ~= "" and not string.find(it.searchText, q, 1, true) then
+			return
+		end
+		table.insert(result, it)
 	end
 
-	for idx, cat in ipairs(CATEGORIES) do
-		local selected = (State.ActiveCategory == cat.key)
+	if State.tab == "emotes" then
+		for _, it in ipairs(Items.emote) do
+			pushIfMatch(it)
+		end
+	elseif State.tab == "anims" then
+		for _, it in ipairs(Items.anim) do
+			pushIfMatch(it)
+		end
+	elseif State.tab == "favs" then
+		for _, list in ipairs({ Items.emote, Items.anim }) do
+			for _, it in ipairs(list) do
+				if Config.favorites[it.key] then
+					pushIfMatch(it)
+				end
+			end
+		end
+	elseif State.tab == "recent" then
+		for _, key in ipairs(Config.recent) do
+			pushIfMatch(Index[key])
+		end
+	elseif State.tab == "colls" and State.activeColl then
+		for _, key in ipairs(Config.collections[State.activeColl] or {}) do
+			pushIfMatch(Index[key])
+		end
+	end
+
+	return result
+end
+
+local function clearChildrenKeepLayouts(container)
+	for _, child in ipairs(container:GetChildren()) do
+		if not child:IsA("UILayout") and not child:IsA("UIPadding") then
+			child:Destroy()
+		end
+	end
+end
+
+local function buildItemCard(item, order)
+	local isGrid = (Config.displayMode == "grid")
+	local card = Instance.new("Frame")
+	card.Name = "Card_" .. item.id
+	card.LayoutOrder = order
+	card.Size = isGrid and UDim2.fromOffset(162, 184) or UDim2.new(1, -6, 0, 62)
+	card.ZIndex = 13
+	card.Parent = ItemsScroll
+	addCorner(card, 12)
+	addStroke(card, "stroke", 1)
+	bindColor(card, "BackgroundColor3", "card")
+
+	local thumb = Instance.new("Frame")
+	thumb.Position = UDim2.fromOffset(8, 8)
+	thumb.Size = isGrid and UDim2.new(1, -16, 0, 88) or UDim2.fromOffset(46, 46)
+	thumb.ClipsDescendants = true
+	thumb.ZIndex = 14
+	thumb.Parent = card
+	addCorner(thumb, 8)
+	bindColor(thumb, "BackgroundColor3", "bg")
+
+	if item.thumb then
+		local img = Instance.new("ImageLabel")
+		img.BackgroundTransparency = 1
+		img.Size = UDim2.fromScale(1, 1)
+		img.Image = item.thumb
+		img.ScaleType = Enum.ScaleType.Crop
+		img.ZIndex = 15
+		img.Parent = thumb
+		addCorner(img, 8)
+	else
+		local noImg = Instance.new("TextLabel")
+		noImg.BackgroundTransparency = 1
+		noImg.Size = UDim2.fromScale(1, 1)
+		noImg.Font = Enum.Font.Gotham
+		noImg.TextSize = 11
+		noImg.Text = L("noThumb")
+		noImg.ZIndex = 15
+		noImg.Parent = thumb
+		bindColor(noImg, "TextColor3", "sub")
+	end
+
+	local nameLbl = Instance.new("TextLabel")
+	nameLbl.BackgroundTransparency = 1
+	nameLbl.Position = isGrid and UDim2.fromOffset(10, 102) or UDim2.fromOffset(62, 10)
+	nameLbl.Size = isGrid and UDim2.new(1, -20, 0, 20) or UDim2.new(1, -172, 0, 20)
+	nameLbl.Font = Enum.Font.GothamBold
+	nameLbl.TextSize = 13
+	nameLbl.TextXAlignment = Enum.TextXAlignment.Left
+	nameLbl.TextTruncate = Enum.TextTruncate.AtEnd
+	nameLbl.Text = itemTitle(item)
+	nameLbl.ZIndex = 14
+	nameLbl.Parent = card
+	bindColor(nameLbl, "TextColor3", "text")
+
+	local subLbl = Instance.new("TextLabel")
+	subLbl.BackgroundTransparency = 1
+	subLbl.Position = isGrid and UDim2.fromOffset(10, 122) or UDim2.fromOffset(62, 31)
+	subLbl.Size = isGrid and UDim2.new(1, -20, 0, 16) or UDim2.new(1, -172, 0, 16)
+	subLbl.Font = Enum.Font.Gotham
+	subLbl.TextSize = 11
+	subLbl.TextXAlignment = Enum.TextXAlignment.Left
+	subLbl.TextTruncate = Enum.TextTruncate.AtEnd
+	subLbl.Text = item.cat .. (item.assetId and (" · #" .. item.assetId) or (" · " .. L("noId")))
+	subLbl.ZIndex = 14
+	subLbl.Parent = card
+	bindColor(subLbl, "TextColor3", "sub")
+
+	-- Action buttons (Play, Fav, Info)
+	local actRow = Instance.new("Frame")
+	actRow.BackgroundTransparency = 1
+	actRow.Position = isGrid and UDim2.fromOffset(8, 144) or UDim2.new(1, -104, 0.5, -15)
+	actRow.Size = isGrid and UDim2.new(1, -16, 0, 32) or UDim2.fromOffset(96, 30)
+	actRow.ZIndex = 14
+	actRow.Parent = card
+
+	local playB = Instance.new("TextButton")
+	playB.Position = UDim2.fromOffset(0, 0)
+	playB.Size = isGrid and UDim2.new(1, -66, 1, 0) or UDim2.fromOffset(34, 30)
+	playB.Font = Enum.Font.GothamBold
+	playB.TextSize = 12
+	playB.Text = isGrid and L("play") or ""
+	playB.ZIndex = 15
+	playB.Parent = actRow
+	addCorner(playB, 8)
+	bindColor(playB, "BackgroundColor3", "accent")
+	bindColor(playB, "TextColor3", "text")
+	if not isGrid then
+		makeIcon(playB, "Play", 14, "text").Position = UDim2.fromOffset(10, 8)
+	end
+	playB.Activated:Connect(function()
+		playItem(item)
+	end)
+
+	local favB = Instance.new("TextButton")
+	favB.Position = isGrid and UDim2.new(1, -60, 0, 0) or UDim2.fromOffset(38, 0)
+	favB.Size = UDim2.fromOffset(28, isGrid and 32 or 30)
+	favB.Text = ""
+	favB.ZIndex = 15
+	favB.Parent = actRow
+	addCorner(favB, 8)
+	bindColor(favB, "BackgroundColor3", "sidebar")
+
+	local function refreshFavIcon()
+		for _, ch in ipairs(favB:GetChildren()) do
+			if ch:IsA("Frame") then
+				ch:Destroy()
+			end
+		end
+		local active = Config.favorites[item.key] == true
+		makeIcon(favB, active and "StarFilled" or "Star", 14, active and "gold" or "sub").Position = UDim2.fromOffset(7, isGrid and 9 or 8)
+	end
+	refreshFavIcon()
+
+	favB.Activated:Connect(function()
+		if Config.favorites[item.key] then
+			Config.favorites[item.key] = nil
+		else
+			Config.favorites[item.key] = true
+		end
+		saveConfig()
+		refreshFavIcon()
+	end)
+
+	local infoB = Instance.new("TextButton")
+	infoB.Position = isGrid and UDim2.new(1, -28, 0, 0) or UDim2.fromOffset(70, 0)
+	infoB.Size = UDim2.fromOffset(28, isGrid and 32 or 30)
+	infoB.Text = ""
+	infoB.ZIndex = 15
+	infoB.Parent = actRow
+	addCorner(infoB, 8)
+	bindColor(infoB, "BackgroundColor3", "sidebar")
+	makeIcon(infoB, "Info", 14, "sub").Position = UDim2.fromOffset(7, isGrid and 9 or 8)
+	infoB.Activated:Connect(function()
+		openItemModal(item)
+	end)
+end
+
+local function buildCategoryChips()
+	clearChildrenKeepLayouts(CatScroll)
+	local showCats = (State.tab == "emotes" or State.tab == "anims" or State.tab == "favs")
+	CatScroll.Visible = showCats
+	if not showCats then
+		ItemsScroll.Position = UDim2.fromOffset(12, 56)
+		ItemsScroll.Size = UDim2.new(1, -24, 1, -112)
+		return
+	end
+	ItemsScroll.Position = UDim2.fromOffset(12, 90)
+	ItemsScroll.Size = UDim2.new(1, -24, 1, -146)
+
+	local chipList = { { id = "all", label = L("all") } }
+	for _, c in ipairs(CATS) do
+		table.insert(chipList, { id = c, label = c })
+	end
+
+	for idx, entry in ipairs(chipList) do
+		local selected = (State.cat == entry.id)
 		local chip = Instance.new("TextButton")
 		chip.LayoutOrder = idx
-		chip.Size = UDim2.new(0, 0, 1, -4)
-		chip.AutomaticSize = Enum.AutomaticSize.X
-		chip.BackgroundColor3 = selected and th.Accent or th.Card
-		chip.TextColor3 = selected and th.Bg or th.Text
-		chip.Font = Enum.Font.GothamBold
+		chip.Size = UDim2.fromOffset(math.max(58, #entry.label * 9 + 18), 26)
+		chip.Font = Enum.Font.GothamMedium
 		chip.TextSize = 11
-		chip.Text = "  " .. t(cat.l10n) .. "  "
-		chip.Parent = CategoryBar
-		round(chip, 13)
-
-		trackConnection(chip.MouseButton1Click:Connect(function()
-			State.ActiveCategory = cat.key
-			rebuildNavAndCategories()
-			renderActivePage()
-		end))
+		chip.Text = entry.label
+		chip.ZIndex = 13
+		chip.Parent = CatScroll
+		addCorner(chip, 13)
+		bindColor(chip, "BackgroundColor3", selected and "accent" or "card")
+		bindColor(chip, "TextColor3", selected and "text" or "sub")
+		chip.Activated:Connect(function()
+			State.cat = entry.id
+			renderCurrentTab()
+		end)
 	end
 end
 
--- ============================================================================
--- 12. MOBILE-FIRST RESPONSIVE LAYOUT ENGINE
--- ============================================================================
-local function updateResponsiveLayout()
-	local vp = workspace.CurrentCamera and workspace.CurrentCamera.ViewportSize or Vector2.new(1280, 720)
-	local isPhone = vp.X < 640
-	local isTablet = (vp.X >= 640) and (vp.X < 1024)
+local renderSettingsPanel -- forward declared
 
-	if isPhone then
-		local w = math.clamp(vp.X - 24, 280, 460)
-		local h = math.clamp(vp.Y - 96, 300, 560)
-		MainWindow.Size = UDim2.new(0, w, 0, h)
-		if State.NavCollapsed == false and vp.X < 460 then
-			State.NavCollapsed = true
-		end
-	elseif isTablet then
-		local w = math.clamp(vp.X - 110, 480, 720)
-		local h = math.clamp(vp.Y - 90, 380, 560)
-		MainWindow.Size = UDim2.new(0, w, 0, h)
-	else
-		MainWindow.Size = UDim2.new(0, math.min(820, vp.X - 130), 0, math.min(540, vp.Y - 90))
+function renderCurrentTab()
+	State.renderSeq += 1
+	local seq = State.renderSeq
+	clearChildrenKeepLayouts(ItemsScroll)
+	buildCategoryChips()
+
+	local isGrid = (Config.displayMode == "grid")
+	GridLay.Enabled = (State.tab ~= "settings") and isGrid
+	ListLay.Enabled = (State.tab == "settings") or (not isGrid)
+
+	if State.tab == "settings" then
+		renderSettingsPanel(ItemsScroll)
+		return
 	end
 
-	if State.NavCollapsed then
-		Sidebar.Visible = false
-		ContentPanel.Size = UDim2.new(1, 0, 1, 0)
-		ContentPanel.Position = UDim2.new(0, 0, 0, 0)
-	else
-		Sidebar.Visible = true
-		local sideW = isPhone and 136 or 184
-		Sidebar.Size = UDim2.new(0, sideW, 1, 0)
-		ContentPanel.Size = UDim2.new(1, -(sideW + 8), 1, 0)
-		ContentPanel.Position = UDim2.new(0, sideW + 8, 0, 0)
+	local list = getFilteredItems()
+	if #list == 0 then
+		GridLay.Enabled = false
+		ListLay.Enabled = true
+		local emptyLbl = Instance.new("TextLabel")
+		emptyLbl.BackgroundTransparency = 1
+		emptyLbl.Size = UDim2.new(1, 0, 0, 80)
+		emptyLbl.Font = Enum.Font.GothamMedium
+		emptyLbl.TextSize = 13
+		emptyLbl.Text = L("empty")
+		emptyLbl.ZIndex = 13
+		emptyLbl.Parent = ItemsScroll
+		bindColor(emptyLbl, "TextColor3", "sub")
+		return
 	end
 
-	if State.WindowMinimized then
-		BodyFrame.Visible = false
-		MainWindow.Size = UDim2.new(0, MainWindow.Size.X.Offset, 0, 52)
-	else
-		BodyFrame.Visible = true
-	end
-end
-
--- ============================================================================
--- 13. WIRING, DRAGGING, RGB LOOP & CLEANUP
--- ============================================================================
-makeDraggable(FloatingBtn, FloatingBtn)
-makeDraggable(TopBar, MainWindow)
-
-trackConnection(FloatingBtn.MouseButton1Click:Connect(function()
-	State.WindowOpen = not State.WindowOpen
-	MainWindow.Visible = State.WindowOpen
-	if State.WindowOpen then
-		State.WindowMinimized = false
-		updateResponsiveLayout()
-		renderActivePage()
-	end
-	applyThemeAndLanguage()
-end))
-
-trackConnection(NavToggleBtn.MouseButton1Click:Connect(function()
-	State.NavCollapsed = not State.NavCollapsed
-	updateResponsiveLayout()
-	renderActivePage()
-end))
-
-trackConnection(MinBtn.MouseButton1Click:Connect(function()
-	State.WindowMinimized = not State.WindowMinimized
-	updateResponsiveLayout()
-end))
-
-trackConnection(CloseBtn.MouseButton1Click:Connect(function()
-	State.WindowOpen = false
-	MainWindow.Visible = false
-	applyThemeAndLanguage()
-end))
-
-trackConnection(ModeGridBtn.MouseButton1Click:Connect(function()
-	State.DisplayMode = "Grid"
-	renderActivePage()
-end))
-
-trackConnection(ModeCompactBtn.MouseButton1Click:Connect(function()
-	State.DisplayMode = "Compact"
-	renderActivePage()
-end))
-
-trackConnection(ModeDetailBtn.MouseButton1Click:Connect(function()
-	State.DisplayMode = "Detailed"
-	renderActivePage()
-end))
-
-trackConnection(ClearBtn.MouseButton1Click:Connect(function()
-	SearchInput.Text = ""
-	State.SearchQuery = ""
-	renderActivePage()
-end))
-
-local searchDebounceToken = 0
-trackConnection(SearchInput:GetPropertyChangedSignal("Text"):Connect(function()
-	searchDebounceToken += 1
-	local tok = searchDebounceToken
-	local txt = SearchInput.Text
-	task.delay(0.05, function()
-		if tok == searchDebounceToken then
-			State.SearchQuery = txt
-			if txt ~= "" and txt:gsub("%s+", "") ~= "" then
-				pushRecent(State.RecentSearches, txt, 10)
+	-- Chunked rendering prevents frame spikes on large lists
+	task.spawn(function()
+		for i, item in ipairs(list) do
+			if seq ~= State.renderSeq then
+				return
 			end
-			if State.ActiveNav == "Emotes" or State.ActiveNav == "Animations" or State.ActiveNav == "Favorites" then
-				renderActivePage()
+			buildItemCard(item, i)
+			if i % 16 == 0 then
+				task.wait()
 			end
 		end
 	end)
-end))
+end
 
-if workspace.CurrentCamera then
-	trackConnection(workspace.CurrentCamera:GetPropertyChangedSignal("ViewportSize"):Connect(function()
-		updateResponsiveLayout()
-		renderActivePage()
+renderSettingsPanel = function(parent)
+	local function addRow(labelText, controlFactory)
+		local row = Instance.new("Frame")
+		row.Size = UDim2.new(1, -6, 0, 42)
+		row.ZIndex = 13
+		row.Parent = parent
+		addCorner(row, 10)
+		addStroke(row, "stroke", 1)
+		bindColor(row, "BackgroundColor3", "card")
+
+		local lbl = Instance.new("TextLabel")
+		lbl.BackgroundTransparency = 1
+		lbl.Position = UDim2.fromOffset(12, 0)
+		lbl.Size = UDim2.new(0.52, -12, 1, 0)
+		lbl.Font = Enum.Font.GothamMedium
+		lbl.TextSize = 13
+		lbl.TextXAlignment = Enum.TextXAlignment.Left
+		lbl.Text = labelText
+		lbl.ZIndex = 14
+		lbl.Parent = row
+		bindColor(lbl, "TextColor3", "text")
+
+		controlFactory(row)
+	end
+
+	-- Theme switcher
+	addRow(L("theme"), function(row)
+		local btn = Instance.new("TextButton")
+		btn.AnchorPoint = Vector2.new(1, 0.5)
+		btn.Position = UDim2.new(1, -10, 0.5, 0)
+		btn.Size = UDim2.fromOffset(145, 28)
+		btn.Font = Enum.Font.GothamBold
+		btn.TextSize = 12
+		btn.Text = Config.theme
+		btn.ZIndex = 14
+		btn.Parent = row
+		addCorner(btn, 8)
+		bindColor(btn, "BackgroundColor3", "accent")
+		bindColor(btn, "TextColor3", "text")
+		btn.Activated:Connect(function()
+			local idx = table.find(THEME_ORDER, Config.theme) or 1
+			Config.theme = THEME_ORDER[(idx % #THEME_ORDER) + 1]
+			btn.Text = Config.theme
+			applyTheme()
+			saveConfig()
+		end)
+	end)
+
+	-- Language switcher
+	addRow(L("language"), function(row)
+		local btn = Instance.new("TextButton")
+		btn.AnchorPoint = Vector2.new(1, 0.5)
+		btn.Position = UDim2.new(1, -10, 0.5, 0)
+		btn.Size = UDim2.fromOffset(145, 28)
+		btn.Font = Enum.Font.GothamBold
+		btn.TextSize = 12
+		btn.Text = Config.lang == "ar" and "العربية (AR)" or "English (EN)"
+		btn.ZIndex = 14
+		btn.Parent = row
+		addCorner(btn, 8)
+		bindColor(btn, "BackgroundColor3", "sidebar")
+		bindColor(btn, "TextColor3", "text")
+		btn.Activated:Connect(function()
+			Config.lang = (Config.lang == "ar") and "en" or "ar"
+			TitleLbl.Text = L("title")
+			SubLbl.Text = L("subtitle")
+			SearchInput.PlaceholderText = L("searchPlaceholder")
+			LoopDockBtn.Text = L("loop") .. ": " .. (Config.loop and L("on") or L("off"))
+			saveConfig()
+			renderCurrentTab()
+		end)
+	end)
+
+	-- Grid / List toggle
+	addRow(L("layout"), function(row)
+		local btn = Instance.new("TextButton")
+		btn.AnchorPoint = Vector2.new(1, 0.5)
+		btn.Position = UDim2.new(1, -10, 0.5, 0)
+		btn.Size = UDim2.fromOffset(145, 28)
+		btn.Font = Enum.Font.GothamBold
+		btn.TextSize = 12
+		btn.Text = Config.displayMode == "grid" and L("grid") or L("list")
+		btn.ZIndex = 14
+		btn.Parent = row
+		addCorner(btn, 8)
+		bindColor(btn, "BackgroundColor3", "sidebar")
+		bindColor(btn, "TextColor3", "text")
+		btn.Activated:Connect(function()
+			Config.displayMode = (Config.displayMode == "grid") and "list" or "grid"
+			btn.Text = Config.displayMode == "grid" and L("grid") or L("list")
+			saveConfig()
+			renderCurrentTab()
+		end)
+	end)
+
+	-- Owned Only toggle
+	addRow(L("ownedFilter"), function(row)
+		local btn = Instance.new("TextButton")
+		btn.AnchorPoint = Vector2.new(1, 0.5)
+		btn.Position = UDim2.new(1, -10, 0.5, 0)
+		btn.Size = UDim2.fromOffset(145, 28)
+		btn.Font = Enum.Font.GothamBold
+		btn.TextSize = 12
+		btn.Text = Config.shopOnlyOwned and L("on") or L("off")
+		btn.ZIndex = 14
+		btn.Parent = row
+		addCorner(btn, 8)
+		bindColor(btn, "BackgroundColor3", Config.shopOnlyOwned and "accent" or "sidebar")
+		bindColor(btn, "TextColor3", "text")
+		btn.Activated:Connect(function()
+			Config.shopOnlyOwned = not Config.shopOnlyOwned
+			btn.Text = Config.shopOnlyOwned and L("on") or L("off")
+			saveConfig()
+			renderCurrentTab()
+		end)
+	end)
+
+	-- Custom ID quick player
+	addRow(L("customId"), function(row)
+		local box = Instance.new("TextBox")
+		box.AnchorPoint = Vector2.new(1, 0.5)
+		box.Position = UDim2.new(1, -86, 0.5, 0)
+		box.Size = UDim2.fromOffset(120, 28)
+		box.Font = Enum.Font.Gotham
+		box.TextSize = 12
+		box.PlaceholderText = "ID..."
+		box.Text = ""
+		box.ZIndex = 14
+		box.Parent = row
+		addCorner(box, 8)
+		bindColor(box, "BackgroundColor3", "sidebar")
+		bindColor(box, "TextColor3", "text")
+
+		local go = Instance.new("TextButton")
+		go.AnchorPoint = Vector2.new(1, 0.5)
+		go.Position = UDim2.new(1, -10, 0.5, 0)
+		go.Size = UDim2.fromOffset(68, 28)
+		go.Font = Enum.Font.GothamBold
+		go.TextSize = 12
+		go.Text = L("play")
+		go.ZIndex = 14
+		go.Parent = row
+		addCorner(go, 8)
+		bindColor(go, "BackgroundColor3", "accent")
+		bindColor(go, "TextColor3", "text")
+		go.Activated:Connect(function()
+			local digits = normalizeId(box.Text)
+			if not digits then
+				notify(L("invalidId"))
+				return
+			end
+			playItem(createItem("anim", {
+				id = "custom_" .. digits,
+				name = { ar = "مخصص #" .. digits, en = "Custom #" .. digits },
+				category = "Actions",
+				assetId = digits,
+				catalog = false,
+				custom = true,
+			}))
+		end)
+	end)
+end
+
+--// ===== SIDEBAR TABS =====
+local TABS = {
+	{ id = "emotes", key = "emotes", icon = "Emote" },
+	{ id = "anims", key = "anims", icon = "Animation" },
+	{ id = "favs", key = "favs", icon = "Star" },
+	{ id = "recent", key = "recent", icon = "History" },
+	{ id = "settings", key = "settings", icon = "Settings" },
+}
+
+local TabButtons = {}
+local function refreshTabStyles()
+	for id, b in pairs(TabButtons) do
+		local active = (State.tab == id)
+		b.BackgroundColor3 = active and (THEMES[Config.theme] or THEMES["Wind Obsidian"]).accentSoft or Color3.fromRGB(0, 0, 0)
+		b.BackgroundTransparency = active and 0 or 1
+	end
+end
+
+for order, t in ipairs(TABS) do
+	local btn = Instance.new("TextButton")
+	btn.Name = "Tab_" .. t.id
+	btn.LayoutOrder = order
+	btn.Size = UDim2.new(1, 0, 0, 36)
+	btn.Font = Enum.Font.GothamMedium
+	btn.TextSize = 13
+	btn.TextXAlignment = Enum.TextXAlignment.Left
+	btn.Text = "      " .. L(t.key)
+	btn.ZIndex = 12
+	btn.Parent = SideBar
+	addCorner(btn, 9)
+	bindColor(btn, "TextColor3", "text")
+	makeIcon(btn, t.icon, 15, "accent").Position = UDim2.fromOffset(10, 10)
+
+	TabButtons[t.id] = btn
+	btn.Activated:Connect(function()
+		State.tab = t.id
+		refreshTabStyles()
+		renderCurrentTab()
+	end)
+end
+refreshTabStyles()
+
+--// ===== INSTANT SEARCH WIRING =====
+SearchInput:GetPropertyChangedSignal("Text"):Connect(function()
+	State.query = SearchInput.Text
+	renderCurrentTab()
+end)
+
+ClearSearchBtn.Activated:Connect(function()
+	SearchInput.Text = ""
+	State.query = ""
+	renderCurrentTab()
+end)
+
+--// ===== FLOATING TOGGLE BUTTON (MOBILE & DESKTOP) =====
+local FloatBtn = Instance.new("TextButton")
+FloatBtn.Name = "FloatToggle"
+FloatBtn.Size = UDim2.fromOffset(52, 52)
+FloatBtn.Position = UDim2.fromOffset(
+	Config.floatX or math.max(16, Camera.ViewportSize.X - 74),
+	Config.floatY or math.floor(Camera.ViewportSize.Y * 0.45)
+)
+FloatBtn.Text = ""
+FloatBtn.AutoButtonColor = false
+FloatBtn.ZIndex = 30
+FloatBtn.Parent = RootGui
+addCorner(FloatBtn, 26)
+addStroke(FloatBtn, "accent", 1.5)
+bindColor(FloatBtn, "BackgroundColor3", "card")
+makeIcon(FloatBtn, "Emote", 22, "accent").Position = UDim2.fromOffset(15, 15)
+
+do
+	local dragging = false
+	local moved = false
+	local startPos, startFramePos
+
+	GlobalMaid:Add(FloatBtn.InputBegan:Connect(function(inp)
+		local t = inp.UserInputType
+		if t == Enum.UserInputType.MouseButton1 or t == Enum.UserInputType.Touch then
+			dragging = true
+			moved = false
+			startPos = inp.Position
+			startFramePos = FloatBtn.AbsolutePosition
+		end
+	end))
+
+	GlobalMaid:Add(UserInputService.InputChanged:Connect(function(inp)
+		if not dragging then
+			return
+		end
+		local t = inp.UserInputType
+		if t == Enum.UserInputType.MouseMovement or t == Enum.UserInputType.Touch then
+			local delta = inp.Position - startPos
+			if delta.Magnitude > 6 then
+				moved = true
+			end
+			local vs = Camera.ViewportSize
+			local nx = math.clamp(startFramePos.X + delta.X, 0, math.max(0, vs.X - FloatBtn.AbsoluteSize.X))
+			local ny = math.clamp(startFramePos.Y + delta.Y, 0, math.max(0, vs.Y - FloatBtn.AbsoluteSize.Y))
+			FloatBtn.Position = UDim2.fromOffset(nx, ny)
+		end
+	end))
+
+	GlobalMaid:Add(UserInputService.InputEnded:Connect(function(inp)
+		local t = inp.UserInputType
+		if t == Enum.UserInputType.MouseButton1 or t == Enum.UserInputType.Touch then
+			if dragging then
+				dragging = false
+				if moved then
+					Config.floatX = math.floor(FloatBtn.AbsolutePosition.X)
+					Config.floatY = math.floor(FloatBtn.AbsolutePosition.Y)
+					saveConfig()
+				else
+					setWindowVisible(not isOpen)
+				end
+			end
+		end
 	end))
 end
 
--- Smooth RGB Accent Rotation
-local rgbAngle = 0
-trackConnection(RunService.RenderStepped:Connect(function(dt: number)
-	rgbAngle = (rgbAngle + dt * 55 * State.RgbSpeed) % 360
-	winRgb.Rotation = rgbAngle
-	floatRgb.Rotation = (rgbAngle + 90) % 360
-	toastRgb.Rotation = (rgbAngle + 180) % 360
+--// ===== LIFECYCLE & CLEANUP =====
+GlobalMaid:Add(LocalPlayer.CharacterAdded:Connect(function()
+	stopCurrentAnim()
+	setStatus("stopped")
 end))
 
--- Cleanup helper if GUI is destroyed
-trackConnection(ScreenGui.Destroying:Connect(function()
-	PlaybackController.Stop(false)
-	for _, conn in ipairs(activeConnections) do
-		if conn.Connected then
-			conn:Disconnect()
-		end
+local function destroyScript()
+	stopCurrentAnim()
+	PlayMaid:Clean()
+	GlobalMaid:Clean()
+	if ENV then
+		ENV.ALAWI_EMOTE_WIND = nil
 	end
-	table.clear(activeConnections)
-end))
+end
 
--- Initial Boot
-applyThemeAndLanguage()
-rebuildNavAndCategories()
-updateResponsiveLayout()
-renderActivePage()
-notifyUI(t("appTitle"), t("developer"))
+if ENV then
+	ENV.ALAWI_EMOTE_WIND = {
+		Destroy = destroyScript,
+		Open = function()
+			setWindowVisible(true)
+		end,
+		Toggle = function()
+			setWindowVisible(not isOpen)
+		end,
+	}
+end
+
+--// ===== INIT =====
+loadLibrary()
+applyTheme()
+renderCurrentTab()
+setWindowVisible(true)
+notify("ALAWI EMOTE STUDIO · Ready")
